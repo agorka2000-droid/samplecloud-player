@@ -8,8 +8,10 @@ Win32 + Direct3D 11 (open a local .sfz, show what is loaded, volume), state = SF
 
 ## Milestone 2 — the sample.cloud catalog inside the plugin
 
-The cloud access goes into a separate C++ library, `samplecloud-cpp`, so other hosts and tools can
-use it too. The plugin uses it through CMake FetchContent.
+The cloud access lives in a separate C++ library,
+[samplecloud-cpp](https://github.com/agorka2000-droid/samplecloud-cpp) (0.1 done: sign-in, catalog,
+library, acquisitions, verified downloads into the shared library folder), so other hosts and tools
+can use it too. The plugin will use it through CMake FetchContent; what is left here is the UI.
 
 1. **HTTP layer.** One interface (GET/POST JSON, streaming download to a file with progress and
    cancel, timeouts) with WinHTTP on Windows, NSURLSession on macOS, libcurl on Linux. Requests
@@ -19,7 +21,8 @@ use it too. The plugin uses it through CMake FetchContent.
    `user_code` and a button that opens `verification_uri_complete` in the browser; poll
    `POST /oauth/token` with `interval`, handling `authorization_pending`, `slow_down` and
    `expired_token`. Refresh the access token a minute before expiry or after a `401`; sign-out
-   revokes the refresh token (`POST /oauth/revoke`). The plugin is a public client (no secret).
+   revokes the refresh token (`POST /oauth/revoke`). The plugin is a public client (no secret),
+   `SCP_OAUTH_CLIENT_ID`.
    Tokens are shared by all instances and formats: Windows Credential Manager, macOS Keychain,
    Linux libsecret, with a file fallback in the per-user settings folder.
 3. **Browser UI.** Search box and filters → `GET /v1/assets?kind=program&…` with paging; list with

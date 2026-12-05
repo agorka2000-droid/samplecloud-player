@@ -31,6 +31,9 @@ set(SCP_ID "cloud.sample.player")
 set(SCP_VENDOR "sample.cloud")
 set(SCP_AUTHOR "Oleg Sharonov")
 set(SCP_URL "https://sample.cloud")
+# Public OAuth client of the official plugin (device flow, no secret). Modified builds that sign in to
+# sample.cloud should ask for a client id of their own (see TRADEMARKS.md).
+set(SCP_OAUTH_CLIENT_ID "app_01M936G6Y5F4ZV20508K5Y4NCC" CACHE STRING "sample.cloud OAuth client id")
 string(TIMESTAMP SCP_YEAR "%Y")
 
 configure_file(src/plugin_info.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/plugin_info.h @ONLY)
