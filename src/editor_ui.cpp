@@ -1188,6 +1188,41 @@ void EditorUi::DrawModules(float height)
         }
         FillUnder(dl, pts, kPoints, yb, Col(Th().screenLine, 0.3f), Col(Th().screenLine, 0.02f));
         GlowLine(dl, pts, kPoints, Th().screenLine, 1.0f, 1.8f * m_scale);
+        // each key played lights a dot where its velocity sits on the curve: it blooms on the hit,
+        // stays lit while the key is held and fades out after
+        const float dt = std::min(ImGui::GetIO().DeltaTime, 0.1f);
+        dl->PushClipRect(p, ImVec2(p.x + size.x, p.y + size.y), true);
+        for (int k = 0; k < 128; ++k)
+        {
+            VelocityDot& dot = m_velDots[size_t(k)];
+            const uint32_t hits = m_plugin.KeyHits(k);
+            if (hits != dot.hits)
+            {
+                dot.hits = hits;
+                if (m_velDotsSeen)
+                {
+                    dot.velocity = std::clamp(m_plugin.KeyVelocity(k), 0.0f, 1.0f);
+                    dot.glow = 1.0f;
+                    dot.flash = 1.0f;
+                }
+            }
+            else if (!m_plugin.KeyDown(k))
+                dot.glow = std::max(0.0f, dot.glow - dt / 0.9f);
+            dot.flash = std::max(0.0f, dot.flash - dt / 0.25f);
+            if (dot.glow <= 0.0f) continue;
+            const float g = dot.glow * dot.glow * (3.0f - 2.0f * dot.glow); // eases out at the end
+            const ImVec2 c(x0 + dot.velocity * w, yb - h * CurveVelocity(dot.velocity, curve));
+            const float r = 2.6f * m_scale;
+            // where it came in and where it goes out, faintly, to the axes
+            dl->AddLine(ImVec2(c.x, yb), c, Col(Th().screenLine, 0.22f * g), 1.0f);
+            dl->AddLine(ImVec2(x0, c.y), c, Col(Th().screenLine, 0.22f * g), 1.0f);
+            dl->AddCircleFilled(c, r * (3.2f + 2.5f * dot.flash), Col(Th().screenLine, (0.10f + 0.15f * dot.flash) * g), 24);
+            dl->AddCircleFilled(c, r * 1.8f, Col(Th().screenLine, 0.35f * g), 20);
+            dl->AddCircleFilled(c, r, Col(Th().screenLine, g), 16);
+            dl->AddCircleFilled(c, r * 0.5f, IM_COL32(255, 255, 255, int(200 * g)), 12);
+        }
+        m_velDotsSeen = true;
+        dl->PopClipRect();
         Caps(dl, m_fontLabel, ImVec2(x0 + 2 * m_scale, yt + 1 * m_scale), "VEL", Col(Th().screenText, 0.8f), Tracking());
         glass(scr);
         knobRow({{kParamVelCurve, "Velocity", false}}, true, std::fabs(curve) >= 0.005);

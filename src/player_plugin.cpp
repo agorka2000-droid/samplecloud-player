@@ -448,6 +448,11 @@ void PlayerPlugin::NoteOn(int time, int key, float velocity)
     }
     synth.hdNoteOn(time, key, v);
     SetKeyDown(key, true);
+    if (key >= 0 && key < 128)
+    {
+        m_keyVelocity[size_t(key)].store(velocity, std::memory_order_relaxed);
+        m_keyHits[size_t(key)].fetch_add(1, std::memory_order_release);
+    }
 }
 
 void PlayerPlugin::NoteOff(int time, int key, float velocity)

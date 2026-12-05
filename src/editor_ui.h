@@ -8,6 +8,7 @@
 
 #include <clap/clap.h>
 
+#include <array>
 #include <functional>
 #include <map>
 #include <optional>
@@ -150,6 +151,16 @@ private:
     std::map<std::string, std::string> m_assetOfPath; ///< sample.cloud program ids of files loaded as one (key: PathKey)
     int m_lastFilterType = 1;     ///< the filter's type before its LED turned it off (low-pass at first)
     float m_lastMix[3] = {0, 0, 0}; ///< chorus, delay, reverb mix before their LEDs turned them off
+    // a dot on the velocity curve for each key played: lit while held, fading after
+    struct VelocityDot
+    {
+        uint32_t hits = 0; ///< the plugin's count of note-ons when last seen
+        float velocity = 0; ///< as played, before the curve
+        float glow = 0;     ///< 1 while held, down to 0 after
+        float flash = 0;    ///< the bloom of the hit itself
+    };
+    std::array<VelocityDot, 128> m_velDots{};
+    bool m_velDotsSeen = false; ///< the counts have been read once (no dots for notes from before)
 
     Tab m_tab = Tab::Instrument;
     CloudMode m_cloudMode = CloudMode::Catalog;
