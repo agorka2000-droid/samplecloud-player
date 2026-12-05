@@ -92,12 +92,11 @@ const std::vector<Theme>& Themes()
     studio.cheek = 0x6B3A1E;
     studio.knobStyle = 2;
     studio.knobCap = 0xC3C8CD;
-    studio.screws = true;
     studio.ledMeter = true;
     studio.felt = 0x7A1F1F;
     t.push_back(studio);
 
-    Theme alu = {"aluminium", "Aluminium", "Brushed aluminium, knurled metal knobs, screws, LED meters and an amber LCD with its pixel grid",
+    Theme alu = {"aluminium", "Aluminium", "Brushed aluminium, knurled metal knobs, LED meters and an amber LCD with its pixel grid",
          0xB4B9BF, 0xC9CED3, 0xBAC0C6, 0x8C939B, 0x15181B, 0x4C535B,
          0xE02424, 0x7F1010, 0xF3A0A0, 0xEE8A8A, 0xE87373,
          0x1F9D3A, 0xB07800, 0xE02424,
@@ -114,7 +113,6 @@ const std::vector<Theme>& Themes()
     alu.brushed = true;
     alu.knobStyle = 1;
     alu.knobCap = 0xDCE0E4;
-    alu.screws = true;
     alu.ledMeter = true;
     alu.lcdGrid = true;
     alu.felt = 0x2B2B2E;

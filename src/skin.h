@@ -16,7 +16,7 @@ namespace scp::skin
 uint32_t Shade(uint32_t rgb, float k);
 ImU32 U32(uint32_t rgb, float alpha = 1.0f);
 
-/// A panel (the current child window) with a gradient, a bevel and screws. Call right after
+/// A panel (the current child window) with a gradient and a bevel. Call right after
 /// BeginChild.
 void PanelBackground(float rounding, float scale);
 /// Width of the wood or metal cheeks at the window's sides; 0 when the theme has none.

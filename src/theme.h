@@ -39,7 +39,6 @@ struct Theme
     bool brushed = false;                   ///< brushed-metal texture on the window
     int knobStyle = 0;                      ///< 0 flat, 1 knurled metal, 2 black with a metal cap, 3 black with a colored cap
     uint32_t knobCap = 0;
-    bool screws = false;                    ///< screws in the panel corners
     bool ledMeter = false;                  ///< meter in LED segments
     bool lcdGrid = false;                   ///< pixel grid on the screens
     uint32_t felt = 0;                      ///< strip above the keys, 0 = none

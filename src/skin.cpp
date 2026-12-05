@@ -31,16 +31,6 @@ void Gradient(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 top, ImU32 bottom)
     if (b.y > a.y && b.x > a.x) dl->AddRectFilledMultiColor(a, b, top, top, bottom, bottom);
 }
 
-void Screw(ImDrawList* dl, ImVec2 c, float r, uint32_t seed)
-{
-    dl->AddCircleFilled(ImVec2(c.x, c.y + r * 0.35f), r * 1.05f, Black(0.35f), 12);
-    dl->AddCircleFilled(c, r, U32(0x9AA0A6), 12);
-    dl->AddCircleFilled(ImVec2(c.x - r * 0.2f, c.y - r * 0.25f), r * 0.6f, White(0.35f), 10);
-    const float a = Noise(seed) * kPi;
-    const ImVec2 d(std::cos(a) * r * 0.75f, std::sin(a) * r * 0.75f);
-    dl->AddLine(ImVec2(c.x - d.x, c.y - d.y), ImVec2(c.x + d.x, c.y + d.y), Black(0.6f), std::max(1.0f, r * 0.35f));
-}
-
 void Wood(ImDrawList* dl, ImVec2 a, ImVec2 b, uint32_t base, float scale)
 {
     dl->AddRectFilled(a, b, U32(base));
@@ -138,14 +128,6 @@ void PanelBackground(float rounding, float scale)
     dl->AddLine(ImVec2(a.x + 1, a.y + r), ImVec2(a.x + 1, b.y - r), White(0.08f), 1.0f);
     dl->AddLine(ImVec2(a.x + r, b.y - 1.5f), ImVec2(b.x - r, b.y - 1.5f), Black(0.30f), 1.5f);
     dl->AddRect(a, b, Black(0.55f), r, 0, 1.2f);
-    if (t.screws)
-    {
-        const float sr = 2.6f * scale, inset = 5.5f * scale;
-        uint32_t seed = uint32_t(a.x * 7 + a.y * 13);
-        for (const ImVec2 c : {ImVec2(a.x + inset, a.y + inset), ImVec2(b.x - inset, a.y + inset), ImVec2(a.x + inset, b.y - inset),
-                               ImVec2(b.x - inset, b.y - inset)})
-            Screw(dl, c, sr, seed++);
-    }
     dl->PopClipRect();
 }
 
@@ -178,11 +160,6 @@ void WindowBackground(float scale)
             Brushed(dl, r0, r1, t.cheek, scale, true);
             dl->AddRectFilled(ImVec2(l1.x - 2 * scale, a.y), l1, Black(0.3f));
             dl->AddRectFilled(r0, ImVec2(r0.x + 2 * scale, b.y), White(0.15f));
-            for (float y : {a.y + 14 * scale, b.y - 14 * scale})
-            {
-                Screw(dl, ImVec2(l0.x + cheekWidth * 0.5f, y), 3.0f * scale, uint32_t(y));
-                Screw(dl, ImVec2(r0.x + cheekWidth * 0.5f, y), 3.0f * scale, uint32_t(y) + 1u);
-            }
         }
         // the cheeks cast a little shadow on the panel
         dl->AddRectFilledMultiColor(ImVec2(l1.x, a.y), ImVec2(l1.x + 5 * scale, b.y), Black(0.35f), Black(0.0f), Black(0.0f), Black(0.35f));
