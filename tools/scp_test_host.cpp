@@ -635,6 +635,14 @@ int main(int argcRaw, char** argvRaw)
     Check(fxTail.rms > 1e-4, "delay and reverb ring on after the note");
     Check(rightPeak < 1e-6f, "pan hard left silences the right channel");
 
+    // The reverb alone (mix 1) at its largest size: a held sine builds up in the 10 s tail, but stays
+    // under twice the dry level (it was 6.6x before the wet gain came down to a quarter).
+    const StereoBuffer dryNote = renderNote({{kParamFilterType, 0}, {kParamChorusMix, 0}, {kParamDelayMix, 0}, {kParamReverbMix, 0}, {kParamPan, 0}}, 1.5);
+    const StereoBuffer wetNote = renderNote({{kParamReverbMix, 1.0}, {kParamReverbSize, 1.0}}, 1.5);
+    const float dryPeak = Measure(dryNote, at(0.05), at(1.5)).peak, wetPeak = Measure(wetNote, at(0.05), at(1.5)).peak;
+    std::printf("reverb alone, size 1: peak %.3f, dry %.3f (x%.2f)\n", wetPeak, dryPeak, dryPeak > 0 ? wetPeak / dryPeak : 0.0f);
+    Check(dryPeak > 0.005f && wetPeak < dryPeak * 2.0f, "the reverb alone stays near the dry level");
+
     plugin->stop_processing(plugin);
     plugin->deactivate(plugin);
 

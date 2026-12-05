@@ -329,7 +329,9 @@ void FxChain::ProcessReverb(float* l, float* r, uint32_t n, const FxSettings& s)
     m_reverbClean = false;
     const float targetFb = 0.7f + 0.28f * std::clamp(s.reverbSize, 0.0f, 1.0f);
     const float targetDamp = 0.05f + 0.6f * (1.0f - std::clamp(s.reverbTone, 0.0f, 1.0f));
-    constexpr float kInputGain = 0.015f, kWetGain = 3.0f;
+    // Freeverb's own wet gain (3.0) builds a tail far louder than the note with 8 combs summed;
+    // a quarter of it keeps a long tail at mix 0.5 under the dry level
+    constexpr float kInputGain = 0.015f, kWetGain = 0.75f;
     for (uint32_t i = 0; i < n; ++i)
     {
         float dry, wet;
