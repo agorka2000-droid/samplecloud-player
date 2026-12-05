@@ -16,7 +16,8 @@ std::optional<std::string> PickSfzFile(void* nativeParent, const std::string& in
 std::optional<std::string> PickFolder(void* nativeParent, const std::string& title, const std::string& initialUtf8Path);
 
 /// Shows a folder in the file manager.
-void OpenFolder(const std::string& utf8Path);
+/// Shows a folder in the file manager; false if it is not there or could not be opened.
+bool OpenFolder(const std::string& utf8Path);
 
 /// UI font files to try, in order: {regular, semibold}. Missing files fall back to ImGui's default font.
 std::vector<std::filesystem::path> UIFontFiles();

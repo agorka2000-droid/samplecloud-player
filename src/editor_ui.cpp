@@ -233,6 +233,12 @@ void EditorUi::ApplyThemeColors()
 
 void EditorUi::RunDeferredActions()
 {
+    if (!m_openFolder.empty())
+    {
+        const std::string folder = std::move(m_openFolder);
+        m_openFolder.clear();
+        m_settingsError = platform::OpenFolder(folder) ? std::string() : "Could not open " + folder;
+    }
     if (m_pickRequested)
     {
         m_pickRequested = false;
@@ -2114,7 +2120,7 @@ void EditorUi::DrawSettings()
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (Button("Show")) platform::OpenFolder(root);
+        if (Button("Show")) m_openFolder = root;
         note("New downloads from sample.cloud go here. What is already downloaded stays where it is, and projects keep "
              "finding it there.");
     }
@@ -2130,7 +2136,7 @@ void EditorUi::DrawSettings()
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(settings.sampleFolders[i].c_str());
             ImGui::SameLine();
-            if (SmallButton("Show")) platform::OpenFolder(settings.sampleFolders[i]);
+            if (SmallButton("Show")) m_openFolder = settings.sampleFolders[i];
             ImGui::SameLine();
             if (SmallButton("Remove")) remove = int(i);
             ImGui::PopID();

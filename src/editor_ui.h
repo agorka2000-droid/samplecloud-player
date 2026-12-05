@@ -91,6 +91,7 @@ private:
     bool m_openAbout = false;
     bool m_openSettings = false;
     FolderPick m_folderPick = FolderPick::None;
+    std::string m_openFolder; ///< shown in the file manager after the frame
     const void* m_appliedTheme = nullptr; ///< the theme the style colors are from
     LocalScan m_scan;
     char m_diskFilter[256] = {};
