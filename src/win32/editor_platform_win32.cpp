@@ -94,6 +94,51 @@ std::optional<std::string> PickSfzFile(void* nativeParent, const std::string& in
     return result;
 }
 
+std::optional<std::string> PickFolder(void* nativeParent, const std::string& title, const std::string& initialUtf8Path)
+{
+    const HRESULT coInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    std::optional<std::string> result;
+    IFileOpenDialog* dlg = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))))
+    {
+        dlg->SetTitle(Utf8ToWide(title).c_str());
+        DWORD opts = 0;
+        dlg->GetOptions(&opts);
+        dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        if (!initialUtf8Path.empty())
+        {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(SHCreateItemFromParsingName(Utf8ToWide(initialUtf8Path).c_str(), nullptr, IID_PPV_ARGS(&item))))
+            {
+                dlg->SetFolder(item);
+                item->Release();
+            }
+        }
+        if (SUCCEEDED(dlg->Show(static_cast<HWND>(nativeParent))))
+        {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dlg->GetResult(&item)))
+            {
+                PWSTR path = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
+                {
+                    result = WideToUtf8(path);
+                    CoTaskMemFree(path);
+                }
+                item->Release();
+            }
+        }
+        dlg->Release();
+    }
+    if (SUCCEEDED(coInit)) CoUninitialize();
+    return result;
+}
+
+void OpenFolder(const std::string& utf8Path)
+{
+    ShellExecuteW(nullptr, L"open", Utf8ToWide(utf8Path).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
 std::vector<fs::path> UIFontFiles()
 {
     const fs::path fonts = KnownFolder(FOLDERID_Fonts);

@@ -1,5 +1,7 @@
 #include "cloud_session.h"
 
+#include "settings.h"
+
 #include "plugin_info.h"
 
 #include <algorithm>
@@ -125,7 +127,7 @@ CloudSession::~CloudSession()
 
 std::string CloudSession::AssetPageUrl(const std::string& assetId) { return "https://sample.cloud/sounds/" + assetId; }
 
-std::string CloudSession::LibraryRoot() { return sc::PathToUtf8(sc::LocalLibrary::DefaultRoot()); }
+std::string CloudSession::LibraryRoot() { return EffectiveLibraryRoot(); }
 
 void CloudSession::Update(const std::function<void(View&)>& f)
 {
@@ -389,7 +391,7 @@ void CloudSession::RunGet(sc::Target target, std::string title, bool acceptTerms
         return;
     }
 
-    sc::LocalLibrary library(sc::LocalLibrary::DefaultRoot(), m_client->ApiBase());
+    sc::LocalLibrary library(sc::PathFromUtf8(EffectiveLibraryRoot()), m_client->ApiBase());
     sc::DownloadOptions opt;
     opt.cancel = &m_cancelInstall;
     opt.onProgress = [this](const sc::DownloadProgress& p) { Update([&](View& v) { v.progress = p; }); };

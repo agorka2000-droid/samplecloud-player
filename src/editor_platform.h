@@ -12,6 +12,12 @@ namespace scp::platform
 /// Native "open .sfz" dialog, modal to nativeParent (HWND / NSView* / X11 Window). Returns a UTF-8 path.
 std::optional<std::string> PickSfzFile(void* nativeParent, const std::string& initialUtf8Path);
 
+/// Native folder picker, modal to nativeParent. Returns a UTF-8 path.
+std::optional<std::string> PickFolder(void* nativeParent, const std::string& title, const std::string& initialUtf8Path);
+
+/// Shows a folder in the file manager.
+void OpenFolder(const std::string& utf8Path);
+
 /// UI font files to try, in order: {regular, semibold}. Missing files fall back to ImGui's default font.
 std::vector<std::filesystem::path> UIFontFiles();
 

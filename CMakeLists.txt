@@ -59,6 +59,8 @@ set(SCP_SOURCES
     src/fx_chain.h
     src/key_map.cpp
     src/key_map.h
+    src/local_scan.cpp
+    src/local_scan.h
     src/params.cpp
     src/params.h
     src/player_plugin.cpp
@@ -67,8 +69,12 @@ set(SCP_SOURCES
     src/plugin_entry.h
     src/plugin_state.cpp
     src/plugin_state.h
+    src/settings.cpp
+    src/settings.h
     src/sfz_engine.cpp
     src/sfz_engine.h
+    src/theme.cpp
+    src/theme.h
     src/plugin_info.h.in
     src/third_party_notices.h.in
 )

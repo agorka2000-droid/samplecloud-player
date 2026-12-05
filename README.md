@@ -42,6 +42,12 @@ delay and reverb; an output column on every tab with pan, a volume fader and a s
 beside it. Like the
 [sample.cloud keyboard](https://sample.cloud/keyboard), the effects come after the synth.
 
+Browse: the sample.cloud catalog with its categories and filters (with the download size of each
+program), your sample.cloud library, and the .sfz files on this computer. The gear opens the
+settings, shared by every instance and project: the theme (seven, among them looks after a 70s
+analog monosynth, an 80s polysynth, an 80s digital synth with an LCD and a 90s rack module), the
+downloads folder, and the folders searched for instruments.
+
 ## Build
 
 Needs CMake 3.21+ and a C++17 compiler (Visual Studio 2022 on Windows, Xcode command line tools on

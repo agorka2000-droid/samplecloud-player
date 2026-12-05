@@ -3,6 +3,7 @@
 // The platform EditorWindow owns the ImGui context and makes it current before calling in.
 
 #include "cloud_session.h"
+#include "local_scan.h"
 
 #include <clap/clap.h>
 
@@ -45,6 +46,13 @@ private:
     {
         Catalog,
         Library,
+        Disk,
+    };
+    enum class FolderPick
+    {
+        None,
+        Library,
+        SampleFolder,
     };
 
     void DrawHeader();
@@ -54,6 +62,11 @@ private:
     void DrawOutputColumn();
     void DrawVolumeFader(float width, float height);
     void DrawAbout();
+    void DrawSettings();
+    void DrawDisk(const CloudSession::View& v, float bottomH);
+    void ApplyThemeColors();
+    /// Where Browse > On disk looks: the downloads folder and the sample folders.
+    static std::vector<std::string> DiskRoots();
     void DrawCloud();
     void DrawCategoryTree(const CloudSession::View& v, CloudSession* cloud);
     void DrawInstallStatus();
@@ -76,6 +89,12 @@ private:
     ImFont* m_fontTitle = nullptr;
     clap_id m_dragParam = CLAP_INVALID_ID; ///< knob or slider being dragged
     bool m_openAbout = false;
+    bool m_openSettings = false;
+    FolderPick m_folderPick = FolderPick::None;
+    const void* m_appliedTheme = nullptr; ///< the theme the style colors are from
+    LocalScan m_scan;
+    char m_diskFilter[256] = {};
+    std::string m_settingsError;
     bool m_pickRequested = false;
 
     Tab m_tab = Tab::Instrument;
