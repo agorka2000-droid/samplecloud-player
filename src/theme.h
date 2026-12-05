@@ -30,6 +30,19 @@ struct Theme
     uint32_t keyDownWhite, keyDownBlack, keySwitchWhite, keySwitchBlack;
     // knobs and the fader cap
     uint32_t knobFace, knobHover, knobPointer, capFace, capHover;
+
+    // Skeuomorphic touches; flat themes leave them off.
+    bool skeuo = false;
+    uint32_t panelTop = 0, panelBottom = 0; ///< gradient of the panels
+    int cheeks = 0;                         ///< side cheeks: 0 none, 1 wood, 2 metal
+    uint32_t cheek = 0;                     ///< their base color
+    bool brushed = false;                   ///< brushed-metal texture on the window
+    int knobStyle = 0;                      ///< 0 flat, 1 knurled metal, 2 black with a metal cap, 3 black with a colored cap
+    uint32_t knobCap = 0;
+    bool screws = false;                    ///< screws in the panel corners
+    bool ledMeter = false;                  ///< meter in LED segments
+    bool lcdGrid = false;                   ///< pixel grid on the screens
+    uint32_t felt = 0;                      ///< strip above the keys, 0 = none
 };
 
 /// Every theme, the default first.

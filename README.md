@@ -44,9 +44,10 @@ beside it. Like the
 
 Browse: the sample.cloud catalog with its categories and filters (with the download size of each
 program), your sample.cloud library, and the .sfz files on this computer. The gear opens the
-settings, shared by every instance and project: the theme (seven, among them looks after a 70s
-analog monosynth, an 80s polysynth, an 80s digital synth with an LCD and a 90s rack module), the
-downloads folder, and the folders searched for instruments.
+settings, shared by every instance and project: the theme (ten: seven flat ones, among them looks
+after a 70s analog monosynth, an 80s polysynth, an 80s digital synth with an LCD and a 90s rack
+module, and three skeuomorphic ones with wood or metal cheeks, 3D knobs, screws, glass screens and
+LED meters), the downloads folder, and the folders searched for instruments.
 
 ## Build
 

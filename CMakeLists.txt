@@ -73,6 +73,8 @@ set(SCP_SOURCES
     src/settings.h
     src/sfz_engine.cpp
     src/sfz_engine.h
+    src/skin.cpp
+    src/skin.h
     src/theme.cpp
     src/theme.h
     src/plugin_info.h.in

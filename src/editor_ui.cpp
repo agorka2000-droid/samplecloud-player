@@ -7,6 +7,7 @@
 #include "player_plugin.h"
 #include "plugin_info.h"
 #include "settings.h"
+#include "skin.h"
 #include "theme.h"
 #include "third_party_notices.h"
 
@@ -55,6 +56,7 @@ bool AccentButton(const char* label, const ImVec2& size = ImVec2(0, 0))
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ColV(Th().accentFillActive));
     const bool r = ImGui::Button(label, size);
     ImGui::PopStyleColor(3);
+    skin::Gloss();
     return r;
 }
 
@@ -251,8 +253,13 @@ void EditorUi::Frame()
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(vp->WorkSize);
+    // wood or metal cheeks take the side margins: the content moves in
+    const float cheekW = skin::CheekWidth(m_scale);
+    if (cheekW > 0) ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(cheekW + 10 * m_scale, ImGui::GetStyle().WindowPadding.y));
     ImGui::Begin("##main", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
+    if (cheekW > 0) ImGui::PopStyleVar();
+    skin::WindowBackground(m_scale);
     DrawHeader();
 
     // the tab's page, and the output column (pan, volume, meter) beside it on every tab
@@ -344,7 +351,8 @@ void EditorUi::DrawHeader()
 
     const float ruleY = y0 + h + 4 * m_scale;
     const ImVec2 wp = ImGui::GetWindowPos();
-    dl->AddLine(ImVec2(wp.x, ruleY), ImVec2(wp.x + ImGui::GetWindowWidth(), ruleY), ImGui::GetColorU32(ColV(Th().border)));
+    const float cheekW = skin::CheekWidth(m_scale);
+    dl->AddLine(ImVec2(wp.x + cheekW, ruleY), ImVec2(wp.x + ImGui::GetWindowWidth() - cheekW, ruleY), ImGui::GetColorU32(ColV(Th().border)));
     ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, ruleY + ImGui::GetStyle().ItemSpacing.y + 2 * m_scale));
 }
 
@@ -359,6 +367,7 @@ void EditorUi::DrawInstrument()
     ImGui::BeginChild("##instrument", ImVec2(0, ImGui::GetFrameHeight() + 14 * m_scale), ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar();
+    skin::PanelBackground(ImGui::GetStyle().ChildRounding, m_scale);
     if (ImGui::Button("Open SFZ...")) m_pickRequested = true; // the modal dialog runs outside the frame
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Open an .sfz file. You can also drop one on the window.");
     ImGui::SameLine();
@@ -536,7 +545,6 @@ void EditorUi::Knob(clap_id param, const char* label, float diameter, bool enabl
     const ImVec2 c(origin.x + cellW * 0.5f, origin.y + smallH + 3 * m_scale + diameter * 0.5f);
     const float r = diameter * 0.5f;
     constexpr float a0 = 3.14159265f * 0.75f, a1 = 3.14159265f * 2.25f;
-    dl->AddCircleFilled(c, r - 3 * m_scale, Col(hovered || active ? Th().knobHover : Th().knobFace, alpha), 32);
     dl->PathArcTo(c, r - 1.5f * m_scale, a0, a1, 40);
     dl->PathStroke(Col(Th().border, alpha), ImDrawFlags_None, 3 * m_scale);
     const bool bipolar = Param(param).min < 0 && Param(param).max > 0;
@@ -547,8 +555,7 @@ void EditorUi::Knob(clap_id param, const char* label, float diameter, bool enabl
         dl->PathArcTo(c, r - 1.5f * m_scale, std::min(from, to), std::max(from, to), 40);
         dl->PathStroke(Col(Th().accent, alpha), ImDrawFlags_None, 3 * m_scale);
     }
-    const ImVec2 tip(c.x + std::cos(to) * (r - 6 * m_scale), c.y + std::sin(to) * (r - 6 * m_scale));
-    dl->AddLine(ImVec2(c.x + std::cos(to) * r * 0.25f, c.y + std::sin(to) * r * 0.25f), tip, Col(Th().knobPointer, alpha), 2 * m_scale);
+    skin::KnobDial(dl, c, r - (Th().skeuo ? 4.5f : 3.0f) * m_scale, to, alpha, hovered || active, m_scale);
     const std::string text = FormatParam(param, value);
     const ImVec2 vsz = ImGui::CalcTextSize(text.c_str());
     dl->AddText(ImVec2(origin.x + (cellW - vsz.x) * 0.5f, c.y + r + 3 * m_scale), Col(active ? Th().accentText : Th().text, alpha), text.c_str());
@@ -582,6 +589,7 @@ void EditorUi::Switch(clap_id param, const char* const* labels, int count, float
             ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().accentText));
         }
         if (ImGui::Button(labels[i], ImVec2(buttonWidth, 0)) && !on) m_plugin.ChangeParamFromUi(param, i);
+        skin::Gloss();
         if (on) ImGui::PopStyleColor(3);
         if (tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", tooltip);
         x += ImGui::GetItemRectSize().x + 2 * m_scale;
@@ -614,6 +622,7 @@ void EditorUi::DrawModules(float height)
     // a module: a framed panel with an LED (lit when it changes the sound) and a title
     auto begin = [&](const char* id, const char* title, float weight, bool lit) {
         ImGui::BeginChild(id, ImVec2(unit * weight, height), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        skin::PanelBackground(st.ChildRounding, m_scale);
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const float h = ImGui::GetFrameHeight();
@@ -641,7 +650,16 @@ void EditorUi::DrawModules(float height)
     };
     // the knob rows of all modules share one baseline at the bottom of the panels
     const float knobTextH = m_fontSmall->FontSize * 2 + 6 * m_scale;
+    // the screen drawn last gets its glass once its picture is done (toBottom follows every picture)
+    std::pair<ImVec2, ImVec2> glass{};
+    bool glassPending = false;
     auto toBottom = [&](int count, float diameter) {
+        if (glassPending)
+        {
+            skin::ScreenGlass(ImGui::GetWindowDrawList(), glass.first, ImVec2(glass.first.x + glass.second.x, glass.first.y + glass.second.y),
+                              4 * m_scale, m_scale);
+            glassPending = false;
+        }
         const float d = std::min(diameter, ImGui::GetContentRegionAvail().x / float(count) - 6 * m_scale);
         ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(), ImGui::GetContentRegionMax().y - knobTextH - d));
     };
@@ -649,7 +667,9 @@ void EditorUi::DrawModules(float height)
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const ImVec2 size(ImGui::GetContentRegionAvail().x, h);
         ImGui::Dummy(size);
-        ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), Col(Th().screen), 4 * m_scale);
+        skin::ScreenBack(ImGui::GetWindowDrawList(), p, ImVec2(p.x + size.x, p.y + size.y), 4 * m_scale, m_scale);
+        glass = {p, size};
+        glassPending = true;
         return std::make_pair(p, size);
     };
 
@@ -944,21 +964,22 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
     }
 
     // colors: a normal key plays, a dark one is silent; amber = keyswitch; green = down
-    auto fill = [&](int k) -> ImU32 {
+    auto fill = [&](int k) -> uint32_t {
         const bool black = IsBlack(k);
-        if (m_plugin.KeyDown(k) || k == m_mouseKey) return Col(black ? Th().keyDownBlack : Th().keyDownWhite);
+        if (m_plugin.KeyDown(k) || k == m_mouseKey) return black ? Th().keyDownBlack : Th().keyDownWhite;
         const KeyInfo* ki = map ? &map->keys[size_t(k)] : nullptr;
-        if (ki && ki->keyswitch) return Col(black ? Th().keySwitchBlack : Th().keySwitchWhite);
+        if (ki && ki->keyswitch) return black ? Th().keySwitchBlack : Th().keySwitchWhite;
         // every key that plays looks like a key; the ones recorded on get marks below
-        if (!map || (ki && ki->regions > 0)) return Col(black ? Th().keyBlack : Th().keyWhite);
-        return Col(black ? Th().keyBlackSilent : Th().keyWhiteSilent); // silent
+        if (!map || (ki && ki->regions > 0)) return black ? Th().keyBlack : Th().keyWhite;
+        return black ? Th().keyBlackSilent : Th().keyWhiteSilent; // silent
     };
     const float round = 3 * m_scale;
     for (int k = lo; k <= hi; ++k)
     {
         if (IsBlack(k)) continue;
         const ImVec2 a(keyX[size_t(k)] + 0.5f, p.y), b(keyX[size_t(k)] + ww - 0.5f, p.y + kbH);
-        dl->AddRectFilled(a, b, fill(k), round, ImDrawFlags_RoundCornersBottom);
+        dl->AddRectFilled(a, b, Col(fill(k)), round, ImDrawFlags_RoundCornersBottom);
+        skin::KeyDepth(dl, a, b, fill(k), false, round, m_scale);
         if (hovered && under == k) dl->AddRectFilled(a, b, Col(Th().accent, 0.22f), round, ImDrawFlags_RoundCornersBottom);
     }
     for (int k = lo; k <= hi; ++k)
@@ -966,9 +987,11 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
         if (!IsBlack(k)) continue;
         const ImVec2 a(keyX[size_t(k)], p.y), b(keyX[size_t(k)] + bw, p.y + bh);
         dl->AddRectFilled(ImVec2(a.x - 1, a.y), ImVec2(b.x + 1, b.y + 1), Col(Th().bg), round, ImDrawFlags_RoundCornersBottom);
-        dl->AddRectFilled(a, b, fill(k), round, ImDrawFlags_RoundCornersBottom);
+        dl->AddRectFilled(a, b, Col(fill(k)), round, ImDrawFlags_RoundCornersBottom);
+        skin::KeyDepth(dl, a, b, fill(k), true, round, m_scale);
         if (hovered && under == k) dl->AddRectFilled(a, b, Col(Th().accent, 0.3f), round, ImDrawFlags_RoundCornersBottom);
     }
+    skin::Felt(dl, p, width, m_scale);
 
     // marks on the keys a sample was recorded on; octave names under the C keys
     ImGui::PushFont(m_fontSmall);
@@ -1126,6 +1149,7 @@ void EditorUi::DrawOutputColumn()
 {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8 * m_scale, 10 * m_scale));
     ImGui::BeginChild("##output", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    skin::PanelBackground(ImGui::GetStyle().ChildRounding, m_scale);
     const float w = ImGui::GetContentRegionAvail().x;
 
     // pan on top
@@ -1248,9 +1272,7 @@ void EditorUi::DrawVolumeFader(float width, float height)
     dl->AddRectFilled(ImVec2(cx - 2 * m_scale, top), ImVec2(cx + 2 * m_scale, bottom), Col(Th().screen), 2 * m_scale);
     dl->AddRectFilled(ImVec2(cx - 2 * m_scale, capY), ImVec2(cx + 2 * m_scale, bottom), Col(Th().accent, 0.55f), 2 * m_scale);
     const ImVec2 c0(xFader, capY - capH * 0.5f), c1(xFader + faderW, capY + capH * 0.5f);
-    dl->AddRectFilled(c0, c1, Col(hovered || active ? Th().capHover : Th().capFace), 3 * m_scale);
-    dl->AddRect(c0, c1, Col(Th().border), 3 * m_scale);
-    dl->AddLine(ImVec2(c0.x + 3 * m_scale, capY), ImVec2(c1.x - 3 * m_scale, capY), Col(active ? Th().accent : Th().knobPointer), 2 * m_scale);
+    skin::FaderCap(dl, c0, c1, hovered, active, m_scale);
 
     // meter: two bars on the same scale, green to -12 dB, amber to 0 dB, red above; a held peak
     ImGui::SetCursorScreenPos(ImVec2(xMeter, p.y));
@@ -1266,7 +1288,21 @@ void EditorUi::DrawVolumeFader(float width, float height)
     {
         const float bx = xMeter + float(c) * (barW + barGap);
         dl->AddRectFilled(ImVec2(bx, mTop), ImVec2(bx + barW, mBottom), Col(Th().screen), 2 * m_scale);
-        if (m_meterDb[c] > -60.0f)
+        if (Th().skeuo && Th().ledMeter)
+        {
+            // LED segments from the bottom; each lit in its zone's color when the level reaches it
+            const float seg = 3 * m_scale, segGap = std::max(1.0f, 1.0f * m_scale);
+            const float level = m_meterDb[c] > -60.0f ? yOf(m_meterDb[c]) : mBottom + 1;
+            for (float y1 = mBottom - 1; y1 - seg > mTop; y1 -= seg + segGap)
+            {
+                const float y0 = y1 - seg, mid = (y0 + y1) * 0.5f;
+                const uint32_t zone = mid < yOf(0.0f) ? Th().error : mid < yOf(-12.0f) ? Th().warn : Th().ok;
+                const bool lit = mid >= level;
+                dl->AddRectFilled(ImVec2(bx + 1, y0), ImVec2(bx + barW - 1, y1), Col(zone, lit ? 1.0f : 0.13f), 1);
+                if (lit) dl->AddRectFilled(ImVec2(bx + 1, y0), ImVec2(bx + barW - 1, y0 + seg * 0.4f), IM_COL32(255, 255, 255, 50), 1);
+            }
+        }
+        else if (m_meterDb[c] > -60.0f)
         {
             const float y = yOf(m_meterDb[c]);
             const float yg = std::max(y, yOf(-12.0f)), ya = std::max(y, yOf(0.0f));
@@ -1425,6 +1461,7 @@ void EditorUi::DrawCloud()
                     ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().accentText));
                 }
                 if (ImGui::Button(modes[i])) m_cloudMode = CloudMode(i);
+                skin::Gloss();
                 if (on) ImGui::PopStyleColor(3);
             }
             ImGui::PopStyleVar();
@@ -1965,11 +2002,25 @@ void EditorUi::DrawSettings()
             // the card shows the theme's own colors: its panel, a screen, a few keys, the accent
             const bool on = &t == &Th();
             const float r = 6 * m_scale, pad = 8 * m_scale;
-            dl->AddRectFilled(p, ImVec2(p.x + cardW, p.y + cardH), ImGui::GetColorU32(ColV(t.panel)), r);
+            dl->AddRectFilled(p, ImVec2(p.x + cardW, p.y + cardH), ImGui::GetColorU32(ColV(t.skeuo ? t.panelBottom : t.panel)), r);
+            if (t.skeuo)
+            {
+                // the skin in small: the panel's gradient, the cheeks at the sides
+                const float cw = t.cheeks ? 6 * m_scale : 0.0f;
+                dl->AddRectFilledMultiColor(ImVec2(p.x + cw, p.y + r), ImVec2(p.x + cardW - cw, p.y + cardH - r), skin::U32(t.panelTop),
+                                            skin::U32(t.panelTop), skin::U32(t.panelBottom), skin::U32(t.panelBottom));
+                dl->AddRectFilled(ImVec2(p.x + cw, p.y), ImVec2(p.x + cardW - cw, p.y + r), skin::U32(t.panelTop));
+                if (cw > 0)
+                {
+                    dl->AddRectFilled(p, ImVec2(p.x + cw, p.y + cardH), skin::U32(t.cheek), r, ImDrawFlags_RoundCornersLeft);
+                    dl->AddRectFilled(ImVec2(p.x + cardW - cw, p.y), ImVec2(p.x + cardW, p.y + cardH), skin::U32(t.cheek), r,
+                                      ImDrawFlags_RoundCornersRight);
+                }
+            }
             dl->AddRect(p, ImVec2(p.x + cardW, p.y + cardH), ImGui::GetColorU32(ColV(on ? t.accent : (hot ? t.textDim : t.border))), r, 0,
                         on ? 2.5f * m_scale : 1.0f);
             ImGui::PushFont(m_fontSmall);
-            dl->AddText(ImVec2(p.x + pad, p.y + pad - 2 * m_scale), ImGui::GetColorU32(ColV(t.text)), t.name);
+            dl->AddText(ImVec2(p.x + pad + (t.skeuo && t.cheeks ? 5 * m_scale : 0.0f), p.y + pad - 2 * m_scale), ImGui::GetColorU32(ColV(t.text)), t.name);
             ImGui::PopFont();
             const float sy = p.y + pad + m_fontSmall->FontSize + 4 * m_scale, sh = cardH - (sy - p.y) - pad;
             const float screenW = cardW * 0.34f;
@@ -1981,7 +2032,10 @@ void EditorUi::DrawSettings()
             dl->AddPolyline(env, 4, ImGui::GetColorU32(ColV(t.screenLine)), ImDrawFlags_None, 1.5f * m_scale);
             // knob
             const ImVec2 kc(p.x + pad * 2 + screenW + sh * 0.5f, sy + sh * 0.5f);
-            dl->AddCircleFilled(kc, sh * 0.45f, ImGui::GetColorU32(ColV(t.knobFace)), 20);
+            if (t.skeuo)
+                skin::KnobDial(dl, kc, sh * 0.36f, 3.14159265f * 1.8f, 1.0f, false, m_scale, &t);
+            else
+                dl->AddCircleFilled(kc, sh * 0.45f, ImGui::GetColorU32(ColV(t.knobFace)), 20);
             dl->PathArcTo(kc, sh * 0.45f, 3.14159265f * 0.75f, 3.14159265f * 1.8f, 16);
             dl->PathStroke(ImGui::GetColorU32(ColV(t.accent)), ImDrawFlags_None, 2 * m_scale);
             // keys
