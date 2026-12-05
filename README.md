@@ -34,17 +34,20 @@ category tree with counts, character and genre. The cloud code is the separate
 [samplecloud-cpp](https://github.com/agorka2000-droid/samplecloud-cpp) library. Previews are
 next, see [docs/ROADMAP.md](docs/ROADMAP.md).
 
+A display over the controls names the loaded program and credits it: author, pack and license,
+with links to them when sample.cloud has them (kept on disk for offline use), and its numbers:
+regions, sample files with their size on disk and formats, key range, velocity layers, round robins.
+
 Sound (every control a host parameter): an on-screen keyboard that shows which
 keys sound, which have a sample of their own and which play a neighbour's sample retuned, velocity
 layers, keyswitches and the keys being played, and plays with the mouse; an amp envelope (the
 instrument's own, or your ADSR for every key and layer); a low, high or band pass filter; chorus,
-delay and reverb; an output column on every tab with pan, a volume fader and a stereo peak meter
-beside it. Like the
+delay and reverb; an output column with pan, a volume fader and a stereo peak meter beside it. Like the
 [sample.cloud keyboard](https://sample.cloud/keyboard), the effects come after the synth.
 
 Browse: the sample.cloud catalog with its categories and filters (with the download size of each
 program), your sample.cloud library, and the .sfz files on this computer. The gear opens the
-settings, shared by every instance and project: the theme (ten: seven flat ones, among them looks
+settings page, shared by every instance and project: the theme (ten: seven flat ones, among them looks
 after a 70s analog monosynth, an 80s polysynth, an 80s digital synth with an LCD and a 90s rack
 module, and three skeuomorphic ones with wood or metal cheeks, 3D knobs, glass screens and
 LED meters), the downloads folder, and the folders searched for instruments.

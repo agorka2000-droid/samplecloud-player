@@ -29,7 +29,9 @@ public:
     EditorUi(PlayerPlugin& plugin, void* nativeWindow);
 
     /// (Re)builds fonts and style for a DPI scale. Call with the context current, before a frame.
-    void SetupFontsAndStyle(float scale);
+    /// scale: layout units per point; rasterizerDensity: pixels per layout unit for glyphs and the
+    /// logotype (2 on a Retina display laid out in points, 1 where layout is in pixels).
+    void SetupFontsAndStyle(float scale, float rasterizerDensity = 1.0f);
     /// One ImGui frame (between NewFrame and Render).
     void Frame();
     /// Actions that run a native modal loop (file dialog). Call after the frame was rendered, never
@@ -43,6 +45,7 @@ private:
     {
         Instrument,
         Cloud,
+        Settings, ///< opened with the gear
     };
     enum class CloudMode
     {
@@ -94,9 +97,10 @@ private:
     ImFont* m_fontRegular = nullptr;
     ImFont* m_fontSmall = nullptr;
     ImFont* m_fontTitle = nullptr;
+    int m_logoRect = -1; ///< the logotype in the font atlas (custom rect), drawn tinted
+    float m_logoDensity = 1.0f; ///< its pixels per layout unit
     clap_id m_dragParam = CLAP_INVALID_ID; ///< knob or slider being dragged
     bool m_openAbout = false;
-    bool m_openSettings = false;
     FolderPick m_folderPick = FolderPick::None;
     std::string m_openFolder; ///< shown in the file manager after the frame
     const void* m_appliedTheme = nullptr; ///< the theme the style colors are from

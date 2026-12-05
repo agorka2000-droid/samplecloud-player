@@ -62,6 +62,8 @@ set(SCP_SOURCES
     src/key_map.cpp
     src/key_map.h
     src/local_scan.cpp
+    src/logo_mask.cpp
+    src/logo_mask.h
     src/local_scan.h
     src/params.cpp
     src/params.h

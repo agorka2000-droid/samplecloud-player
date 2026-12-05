@@ -382,11 +382,7 @@ private:
     /// Fonts and style for the GUI scale, glyphs rasterized at the backing density (sharp on Retina).
     void RebuildFonts()
     {
-        m_ui->SetupFontsAndStyle(m_scale);
-        // The density must be set before the atlas is built (an already built atlas keeps its glyphs).
-        ImFontAtlas* atlas = ImGui::GetIO().Fonts;
-        if (!atlas->IsBuilt())
-            for (ImFontConfig& cfg : atlas->Sources) cfg.RasterizerDensity = m_density;
+        m_ui->SetupFontsAndStyle(m_scale, m_density);
         ImGui_ImplMetal_DestroyFontsTexture();
         ImGui_ImplMetal_CreateFontsTexture(m_device);
     }
