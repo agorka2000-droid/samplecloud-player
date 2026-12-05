@@ -19,7 +19,7 @@ jobs:
 
       - name: Linux packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libcurl4-openssl-dev
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libgl-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libcurl4-openssl-dev xvfb xauth libgl1-mesa-dri
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -38,8 +38,31 @@ jobs:
       - name: Test (render notes through the .clap)
         run: ctest --test-dir build -C Release --output-on-failure
 
+      - name: Test the editor under Xvfb (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          clap=$(find build/plugins -name '*.clap' -type f | head -1)
+          status=0
+          SCP_EDITOR_SCREENSHOT="$PWD/build/gui-frame.bmp" xvfb-run -a -s "-screen 0 1280x800x24"             ./build/scp_test_host "$clap" --out build/gui-render.wav --gui 4 --screenshot build/gui-window.bmp > gui.log 2>&1 || status=$?
+          cat gui.log
+          # One annotation with the GUI checks (annotations are readable without the full log).
+          summary=$(grep -E "gui|editor|timer|fd|x11|display|FAIL|PASSED|FAILED|rror" gui.log | head -40 | sed ':a;N;$!ba;s/
+/%0A/g')
+          echo "::notice title=Linux editor (exit ${status})::${summary}"
+          ls -l build/gui-*.bmp || true
+          exit $status
+
       - name: Upload plugins
         uses: actions/upload-artifact@v4
         with:
           name: SampleCloudPlayer-${{ runner.os }}
           path: build/plugins
+
+      - name: Upload editor screenshots (Linux)
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: editor-screenshots-Linux
+          path: build/gui-*.bmp
+          if-no-files-found: ignore

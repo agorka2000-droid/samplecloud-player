@@ -102,10 +102,13 @@ elseif(APPLE)
     list(APPEND SCP_SOURCES
         src/mac/editor_platform_mac.mm
         src/mac/editor_window_mac.mm)
+elseif(SCP_LINUX_EDITOR)
+    list(APPEND SCP_SOURCES
+        src/linux/editor_platform_linux.cpp
+        src/linux/editor_window_x11.cpp)
 else()
-    # Planned: src/linux/editor_window_x11.cpp (X11 child + OpenGL3),
-    # src/linux/editor_platform_linux.cpp (xdg-desktop-portal / zenity, xdg-open).
-    message(STATUS "SampleCloud Player: no editor on this platform yet - building without a GUI")
+    # No X11 / OpenGL development files (cmake/Dependencies.cmake): the plugin runs without a GUI.
+    message(STATUS "SampleCloud Player: building without a GUI")
     list(REMOVE_ITEM SCP_SOURCES src/editor_ui.cpp src/skin.cpp ${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp)
     list(APPEND SCP_SOURCES src/editor_window_none.cpp)
 endif()
@@ -123,6 +126,13 @@ elseif(APPLE)
     target_compile_options(SampleCloudPlayer-impl PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     # Objective-C class names are process-wide: suffix them with the version (editor_window_mac.mm).
     target_compile_definitions(SampleCloudPlayer-impl PRIVATE SCP_OBJC_SUFFIX=_${SCP_OBJC_SUFFIX})
+elseif(SCP_LINUX_EDITOR)
+    find_package(Threads REQUIRED)
+    target_include_directories(SampleCloudPlayer-impl PRIVATE ${SCP_GLX_INCLUDE_DIR})
+    target_link_libraries(SampleCloudPlayer-impl PRIVATE scp_imgui X11::X11 OpenGL::GL Threads::Threads ${CMAKE_DL_LIBS})
+endif()
+if(NOT WIN32 AND NOT APPLE)
+    set_target_properties(SampleCloudPlayer-impl PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 endif()
 scp_set_warnings(SampleCloudPlayer-impl)
 set_target_properties(SampleCloudPlayer-impl PROPERTIES FOLDER plugin)
@@ -168,6 +178,11 @@ if(SCP_BUILD_TESTS)
         target_link_libraries(scp_test_host PRIVATE shell32)
     else()
         target_link_libraries(scp_test_host PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    if(SCP_LINUX_EDITOR)
+        # --gui on Linux: an X11 parent window and a timer / fd run loop for the editor.
+        target_link_libraries(scp_test_host PRIVATE X11::X11)
+        target_compile_definitions(scp_test_host PRIVATE SCP_TEST_HOST_X11)
     endif()
     scp_set_warnings(scp_test_host)
     set_target_properties(scp_test_host PROPERTIES FOLDER tools)

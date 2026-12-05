@@ -106,5 +106,23 @@ elseif(APPLE)
     target_compile_options(scp_imgui PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     target_link_libraries(scp_imgui PUBLIC "-framework Metal" "-framework QuartzCore" "-framework Foundation")
 else()
-    # The Linux editor (X11 + imgui_impl_opengl3) is not implemented yet.
+    # Linux: OpenGL 3 renderer only (its own GL loader, no GLEW); the editor's X11 window feeds the
+    # input (src/linux/editor_window_x11.cpp). Without the X11 / OpenGL development files the plugin
+    # builds without an editor (SCP_LINUX_EDITOR OFF).
+    find_package(X11)
+    set(OpenGL_GL_PREFERENCE LEGACY) # libGL: GL and GLX in one library
+    find_package(OpenGL)
+    find_path(SCP_GLX_INCLUDE_DIR GL/glx.h HINTS ${OPENGL_INCLUDE_DIR})
+    if(X11_FOUND AND TARGET OpenGL::GL AND SCP_GLX_INCLUDE_DIR)
+        set(SCP_LINUX_EDITOR ON)
+        target_sources(scp_imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
+        target_link_libraries(scp_imgui PUBLIC ${CMAKE_DL_LIBS})
+    else()
+        set(SCP_LINUX_EDITOR OFF)
+        message(WARNING "SampleCloud Player: X11 or OpenGL (GLX) development files not found - building without the editor. "
+                        "Debian/Ubuntu: sudo apt install libx11-dev libgl-dev")
+    endif()
+    # Only clap_entry / GetPluginFactory leave the module: another plugin's Dear ImGui (or GL loader)
+    # in the same host must not bind to ours.
+    set_target_properties(scp_imgui PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 endif()

@@ -1,6 +1,6 @@
 #pragma once
 // OS services the editor needs. One implementation per platform (win32/editor_platform_win32.cpp,
-// mac/editor_platform_mac.mm).
+// mac/editor_platform_mac.mm, linux/editor_platform_linux.cpp).
 
 #include <filesystem>
 #include <optional>
