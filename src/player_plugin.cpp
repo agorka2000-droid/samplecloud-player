@@ -402,20 +402,87 @@ void PlayerPlugin::DrainUiNotes()
 {
     uint32_t r = m_noteRead.load(std::memory_order_relaxed);
     const uint32_t w = m_noteWrite.load(std::memory_order_acquire);
-    sfz::Sfizz& synth = m_engine.Synth();
     for (; r != w; ++r)
     {
         const UiNote n = m_noteQueue[r % kNoteQueueSize];
         if (n.velocity > 0)
-        {
-            ApplyEnvelope();
-            synth.hdNoteOn(0, n.key, n.velocity);
-        }
+            NoteOn(0, n.key, n.velocity);
         else
-            synth.hdNoteOff(0, n.key, 0.0f);
-        SetKeyDown(n.key, n.velocity > 0);
+            NoteOff(0, n.key, 0.0f);
     }
     m_noteRead.store(r, std::memory_order_release);
+}
+
+void PlayerPlugin::ResetMono()
+{
+    m_heldCount = 0;
+    m_monoKey = -1;
+}
+
+void PlayerPlugin::NoteOn(int time, int key, float velocity)
+{
+    sfz::Sfizz& synth = m_engine.Synth();
+    const float v = CurveVelocity(velocity, ParamValue(kParamVelCurve));
+    const bool mono = ParamValue(kParamPlayMode) >= 0.5;
+    if (mono != m_monoWas)
+    {
+        ResetMono();
+        m_monoWas = mono;
+    }
+    ApplyEnvelope();
+    if (mono)
+    {
+        // the note sounding gives way, and comes back if this one is let go while it is still held
+        if (m_monoKey >= 0 && m_monoKey != key) synth.hdNoteOff(time, m_monoKey, 0.0f);
+        int n = 0;
+        for (int i = 0; i < m_heldCount; ++i)
+            if (m_held[size_t(i)].key != key) m_held[size_t(n++)] = m_held[size_t(i)];
+        m_heldCount = n;
+        if (m_heldCount == kMaxHeld)
+        {
+            for (int i = 1; i < kMaxHeld; ++i) m_held[size_t(i - 1)] = m_held[size_t(i)];
+            --m_heldCount;
+        }
+        m_held[size_t(m_heldCount++)] = HeldKey{key, v};
+        m_monoKey = key;
+    }
+    synth.hdNoteOn(time, key, v);
+    SetKeyDown(key, true);
+}
+
+void PlayerPlugin::NoteOff(int time, int key, float velocity)
+{
+    sfz::Sfizz& synth = m_engine.Synth();
+    SetKeyDown(key, false);
+    const bool mono = ParamValue(kParamPlayMode) >= 0.5;
+    if (!mono || mono != m_monoWas)
+    {
+        synth.hdNoteOff(time, key, velocity);
+        return;
+    }
+    bool held = false;
+    int n = 0;
+    for (int i = 0; i < m_heldCount; ++i)
+    {
+        if (m_held[size_t(i)].key == key)
+            held = true;
+        else
+            m_held[size_t(n++)] = m_held[size_t(i)];
+    }
+    m_heldCount = n;
+    if (!held || key == m_monoKey) synth.hdNoteOff(time, key, velocity); // a held key that was not sounding has nothing to release
+    if (key == m_monoKey)
+    {
+        // back to the last key still held
+        m_monoKey = -1;
+        if (m_heldCount > 0)
+        {
+            const HeldKey back = m_held[size_t(m_heldCount - 1)];
+            ApplyEnvelope();
+            synth.hdNoteOn(time, back.key, back.velocity);
+            m_monoKey = back.key;
+        }
+    }
 }
 
 void PlayerPlugin::HandleEvent(const clap_event_header* hdr, bool synthLocked)
@@ -439,29 +506,25 @@ void PlayerPlugin::HandleEvent(const clap_event_header* hdr, bool synthLocked)
         const auto* ev = reinterpret_cast<const clap_event_note*>(hdr);
         if (ev->key < 0 || ev->key > 127) break;
         if (ev->velocity <= 0.0)
-            synth.hdNoteOff(time, ev->key, 0.0f);
+            NoteOff(time, ev->key, 0.0f);
         else
-        {
-            ApplyEnvelope();
-            synth.hdNoteOn(time, ev->key, float(std::min(ev->velocity, 1.0)));
-        }
-        SetKeyDown(ev->key, ev->velocity > 0.0);
+            NoteOn(time, ev->key, float(std::min(ev->velocity, 1.0)));
         break;
     }
     case CLAP_EVENT_NOTE_OFF:
     {
         const auto* ev = reinterpret_cast<const clap_event_note*>(hdr);
         if (ev->key >= 0 && ev->key <= 127)
-        {
-            synth.hdNoteOff(time, ev->key, float(std::clamp(ev->velocity, 0.0, 1.0)));
-            SetKeyDown(ev->key, false);
-        }
+            NoteOff(time, ev->key, float(std::clamp(ev->velocity, 0.0, 1.0)));
         else
+        {
+            ResetMono();
             for (int k = 0; k < 128; ++k)
             {
                 synth.hdNoteOff(time, k, 0.0f); // wildcard: release all
                 SetKeyDown(k, false);
             }
+        }
         break;
     }
     case CLAP_EVENT_NOTE_CHOKE:
@@ -471,9 +534,15 @@ void PlayerPlugin::HandleEvent(const clap_event_header* hdr, bool synthLocked)
         {
             synth.hdNoteOff(time, ev->key, 0.0f);
             SetKeyDown(ev->key, false);
+            int n = 0; // a choked key is gone from mono mode's held keys, with no hand-back
+            for (int i = 0; i < m_heldCount; ++i)
+                if (m_held[size_t(i)].key != ev->key) m_held[size_t(n++)] = m_held[size_t(i)];
+            m_heldCount = n;
+            if (m_monoKey == ev->key) m_monoKey = -1;
         }
         else
         {
+            ResetMono();
             synth.allSoundOff();
             m_keysDown[0].store(0, std::memory_order_relaxed);
             m_keysDown[1].store(0, std::memory_order_relaxed);
@@ -496,24 +565,18 @@ void PlayerPlugin::HandleMidi(uint32_t time, const uint8_t d[3])
     const int t = int(time);
     switch (d[0] & 0xF0)
     {
-    case 0x80:
-        synth.noteOff(t, d[1] & 0x7F, d[2] & 0x7F);
-        SetKeyDown(d[1] & 0x7F, false);
-        break;
+    case 0x80: NoteOff(t, d[1] & 0x7F, float(d[2] & 0x7F) / 127.0f); break;
     case 0x90:
         if ((d[2] & 0x7F) == 0)
-            synth.noteOff(t, d[1] & 0x7F, 0);
+            NoteOff(t, d[1] & 0x7F, 0.0f);
         else
-        {
-            ApplyEnvelope();
-            synth.noteOn(t, d[1] & 0x7F, d[2] & 0x7F);
-        }
-        SetKeyDown(d[1] & 0x7F, (d[2] & 0x7F) != 0);
+            NoteOn(t, d[1] & 0x7F, float(d[2] & 0x7F) / 127.0f);
         break;
     case 0xA0: synth.polyAftertouch(t, d[1] & 0x7F, d[2] & 0x7F); break;
     case 0xB0:
         if (d[1] == 120 || d[1] == 123) // all sound off / all notes off
         {
+            ResetMono();
             synth.allSoundOff();
             m_keysDown[0].store(0, std::memory_order_relaxed);
             m_keysDown[1].store(0, std::memory_order_relaxed);

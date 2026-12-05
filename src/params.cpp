@@ -15,6 +15,7 @@ namespace
 {
 const char* const kEnvModes[] = {"Own", "Custom"};
 const char* const kFilterTypes[] = {"Off", "Low pass", "High pass", "Band pass"};
+const char* const kPlayModes[] = {"Poly", "Mono"};
 
 // Positions of the defaults: the web keyboard's (sample.cloud/keyboard), except that every effect
 // starts dry, so a project saved before the effects existed sounds the same.
@@ -42,6 +43,8 @@ const std::array<ParamSpec, kParamCount>& Table()
         {kParamReverbSize, "reverb_size", "Reverb size", "Effects/Reverb", 0, 1, 0.45, Unit::Percent},
         {kParamReverbTone, "reverb_tone", "Reverb tone", "Effects/Reverb", 0, 1, 0.7, Unit::Percent},
         {kParamReverbMix, "reverb_mix", "Reverb mix", "Effects/Reverb", 0, 1, 0.0, Unit::Percent},
+        {kParamVelCurve, "velocity_curve", "Velocity curve", "Play", -1, 1, 0.0, Unit::Curve},
+        {kParamPlayMode, "play_mode", "Mode", "Play", 0, 1, kPlayPoly, Unit::Choice, 0, 0, kPlayModes},
     }};
     return t;
 }
@@ -74,6 +77,14 @@ bool ReadNumber(const char* text, double& out, const char** end)
 } // namespace
 
 const ParamSpec& Param(clap_id id) { return Table()[id < kParamCount ? id : 0]; }
+
+float CurveVelocity(float velocity, double curve)
+{
+    // a power curve: soft (-1) plays v^(1/3), lifting soft hits; hard (+1) plays v^3
+    velocity = std::clamp(velocity, 0.0f, 1.0f);
+    if (velocity <= 0.0f || std::fabs(curve) < 1e-3) return velocity;
+    return std::max(1.0f / 254.0f, float(std::pow(double(velocity), std::pow(3.0, std::clamp(curve, -1.0, 1.0)))));
+}
 
 const ParamSpec* FindParam(const std::string& key)
 {
@@ -129,6 +140,9 @@ std::string FormatParam(clap_id id, double value)
         return Printf(hz < 10000.0 ? "%.2f kHz" : "%.1f kHz", hz / 1000.0);
     }
     case Unit::Percent: return Printf("%.0f%%", value * 100.0);
+    case Unit::Curve:
+        if (std::fabs(value) < 0.005) return "Linear";
+        return Printf(value < 0 ? "Soft %.0f%%" : "Hard %.0f%%", std::fabs(value) * 100.0);
     }
     return Printf("%g", value);
 }
@@ -145,6 +159,23 @@ bool ParseParam(clap_id id, const char* text, double& value)
                 value = i;
                 return true;
             }
+    }
+    if (p.unit == Unit::Curve)
+    {
+        if (!std::strncmp(text, "Linear", 6))
+        {
+            value = 0;
+            return true;
+        }
+        const bool soft = !std::strncmp(text, "Soft", 4), hard = !std::strncmp(text, "Hard", 4);
+        if (soft || hard)
+        {
+            double n = 0;
+            const char* end = nullptr;
+            if (!ReadNumber(text + 4, n, &end)) return false;
+            value = ClampParam(id, (soft ? -n : n) / 100.0);
+            return true;
+        }
     }
     if (p.unit == Unit::Decibels && std::strstr(text, "inf"))
     {
@@ -182,6 +213,7 @@ bool ParseParam(clap_id id, const char* text, double& value)
         value = FromUnits(id, n);
         return true;
     case Unit::Percent: value = ClampParam(id, n / 100.0); return true;
+    case Unit::Curve: value = ClampParam(id, std::fabs(n) > 1.0 ? n / 100.0 : n); return true;
     default: value = ClampParam(id, n); return true;
     }
 }
