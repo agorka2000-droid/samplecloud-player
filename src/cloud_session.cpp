@@ -357,11 +357,12 @@ void CloudSession::RunGet(sc::Target target, std::string title, bool acceptTerms
         return;
     }
 
-    // Programs that are now on disk, with the asset each .sfz belongs to.
+    // Programs that are now on disk, with the asset each .sfz belongs to. Files a program
+    // #includes may end in .sfz too (Karoryfer) but are not programs.
     std::vector<ProgramChoice> programs;
     for (const auto& f : installed->manifest.files)
     {
-        if (LowerExt(f.path) != ".sfz" || !installed->report.files.count(f.path)) continue;
+        if (f.IsInclude() || LowerExt(f.path) != ".sfz" || !installed->report.files.count(f.path)) continue;
         auto local = library.FilePath(installed->state, f.path);
         if (!local) continue;
         programs.push_back({sc::PathToUtf8(*local), Stem(f.path), f.assetId});
