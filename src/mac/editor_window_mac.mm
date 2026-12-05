@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <string>
@@ -382,7 +383,10 @@ private:
     void RebuildFonts()
     {
         m_ui->SetupFontsAndStyle(m_scale);
-        for (ImFontConfig& cfg : ImGui::GetIO().Fonts->Sources) cfg.RasterizerDensity = m_density;
+        // The density must be set before the atlas is built (an already built atlas keeps its glyphs).
+        ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+        if (!atlas->IsBuilt())
+            for (ImFontConfig& cfg : atlas->Sources) cfg.RasterizerDensity = m_density;
         ImGui_ImplMetal_DestroyFontsTexture();
         ImGui_ImplMetal_CreateFontsTexture(m_device);
     }
@@ -407,10 +411,10 @@ private:
         };
         pio.Platform_SetImeDataFn = [](ImGuiContext* ctx, ImGuiViewport*, ImGuiPlatformImeData* data) {
             ContextScope scope(ctx);
-            auto* self = static_cast<EditorWindowMac*>(ImGui::GetIO().BackendPlatformUserData);
-            if (!self || !data) return;
-            self->m_imePos = data->InputPos;
-            self->m_imeLineHeight = data->InputLineHeight;
+            auto* win = static_cast<EditorWindowMac*>(ImGui::GetIO().BackendPlatformUserData);
+            if (!win || !data) return;
+            win->m_imePos = data->InputPos;
+            win->m_imeLineHeight = data->InputLineHeight;
         };
     }
 

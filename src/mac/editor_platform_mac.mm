@@ -72,11 +72,14 @@ std::optional<std::string> PickFolder(void* nativeParent, const std::string& tit
     }
 }
 
-void OpenFolder(const std::string& utf8Path)
+bool OpenFolder(const std::string& utf8Path)
 {
     @autoreleasepool
     {
-        [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:ToNs(utf8Path) isDirectory:YES]];
+        BOOL isDir = NO;
+        NSString* path = ToNs(utf8Path);
+        if (path.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDir] || !isDir) return false;
+        return [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:path isDirectory:YES]];
     }
 }
 
