@@ -74,6 +74,12 @@ bool AccentButton(const char* label, const ImVec2& size = ImVec2(0, 0))
     return r;
 }
 
+/// Width of the category tree on the catalog page, for a page width.
+float CategoryTreeWidth(float pageWidth, float scale)
+{
+    return std::min(230.0f * scale, pageWidth * 0.3f);
+}
+
 std::string FormatSize(int64_t bytes)
 {
     char buf[32];
@@ -271,21 +277,39 @@ void EditorUi::Frame()
     const float cheekW = skin::CheekWidth(m_scale);
     if (cheekW > 0) ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(cheekW + 10 * m_scale, ImGui::GetStyle().WindowPadding.y));
     ImGui::Begin("##main", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                     ImGuiWindowFlags_NoScrollWithMouse); // the keyboard may reach into the side margins: never scroll to it
     if (cheekW > 0) ImGui::PopStyleVar();
     skin::WindowBackground(m_scale);
     DrawHeader();
 
-    // the tab's page, and the output column (pan, volume, meter) beside it on every tab
+    // the tab's page with the output column (pan, volume, meter) beside it; on the instrument page the
+    // keyboard runs under both, across the whole width
     const float columnW = 112 * m_scale;
-    ImGui::BeginChild("##page", ImVec2(-(columnW + ImGui::GetStyle().ItemSpacing.x), 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    const ImVec2 sp = ImGui::GetStyle().ItemSpacing;
     if (m_tab == Tab::Instrument)
+    {
+        const float avail = ImGui::GetContentRegionAvail().y;
+        const float barH = ImGui::GetFrameHeight() + 14 * m_scale + sp.y;
+        const float keyboardH = std::max(150.0f * m_scale, std::min((avail - barH) * 0.48f, 300.0f * m_scale));
+        const float topH = std::max(barH + 170 * m_scale, std::min(avail - keyboardH - sp.y, barH + 280 * m_scale));
+        ImGui::BeginChild("##page", ImVec2(-(columnW + sp.x), topH), ImGuiChildFlags_None,
+                          ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         DrawInstrument();
+        ImGui::EndChild();
+        ImGui::SameLine();
+        DrawOutputColumn(topH);
+        const SfzEngine::Info info = m_plugin.Engine().GetInfo();
+        DrawKeyboard(info.status == SfzEngine::Status::Ready ? info.keyMap.get() : nullptr, ImGui::GetContentRegionAvail().y);
+    }
     else
+    {
+        ImGui::BeginChild("##page", ImVec2(-(columnW + sp.x), 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
         DrawCloud();
-    ImGui::EndChild();
-    ImGui::SameLine();
-    DrawOutputColumn();
+        ImGui::EndChild();
+        ImGui::SameLine();
+        DrawOutputColumn(0);
+    }
     DrawAbout();
     DrawSettings();
     ImGui::End();
@@ -481,13 +505,8 @@ void EditorUi::DrawInstrument()
     ImGui::EndChild();
     if (m_plugin.CloudIfStarted()) DrawInstallStatus();
 
-    // --- sound shaping, then the keyboard below: the modules take what the keyboard leaves ---
-    const float avail = ImGui::GetContentRegionAvail().y;
-    const float keyboardH = std::max(150.0f * m_scale, std::min(avail * 0.48f, 300.0f * m_scale));
-    const float modulesH = std::clamp(avail - keyboardH - st.ItemSpacing.y, 170.0f * m_scale, 280.0f * m_scale);
-    DrawModules(modulesH);
-    const KeyMap* map = info.status == SfzEngine::Status::Ready ? info.keyMap.get() : nullptr;
-    DrawKeyboard(map, ImGui::GetContentRegionAvail().y);
+    // --- sound shaping: the modules take the rest of the page (the keyboard is under the page) ---
+    DrawModules(std::max(ImGui::GetContentRegionAvail().y, 120.0f * m_scale));
 }
 
 // ---- knobs and switches -------------------------------------------------------------------------
@@ -899,7 +918,12 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
     const float legendH = ImGui::GetFrameHeight();
     const float namesH = m_fontSmall->FontSize + 2 * m_scale; // octave names under the keys
     const float kbH = std::max(48.0f * m_scale, height - legendH - namesH - ImGui::GetStyle().ItemSpacing.y);
-    const float width = ImGui::GetContentRegionAvail().x;
+    // between wood or metal cheeks the keys run from cheek to cheek, over the window's side padding
+    const float cheekW = skin::CheekWidth(m_scale);
+    const ImVec2 winPos = ImGui::GetWindowPos(), winSize = ImGui::GetWindowSize();
+    const float width = cheekW > 0 ? winSize.x - cheekW * 2 : ImGui::GetContentRegionAvail().x;
+    if (cheekW > 0) ImGui::SetCursorScreenPos(ImVec2(winPos.x + cheekW, ImGui::GetCursorScreenPos().y));
+    ImGui::PushClipRect(winPos, ImVec2(winPos.x + winSize.x, winPos.y + winSize.y), false);
 
     // the range: what the program uses, whole octaves, at least five of them
     int lo = 36, hi = 96;
@@ -927,7 +951,7 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
     const bool hovered = ImGui::IsItemHovered();
     const bool activated = ImGui::IsItemActivated();
     const bool active = ImGui::IsItemActive();
-    ImGui::Dummy(ImVec2(width, namesH - ImGui::GetStyle().ItemSpacing.y));
+    ImGui::Dummy(ImVec2(1, namesH - ImGui::GetStyle().ItemSpacing.y));
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
     // geometry
@@ -1004,6 +1028,7 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
         skin::KeyDepth(dl, a, b, fill(k), true, round, m_scale);
         if (hovered && under == k) dl->AddRectFilled(a, b, Col(Th().accent, 0.3f), round, ImDrawFlags_RoundCornersBottom);
     }
+    skin::CheekShadows(dl, p, ImVec2(p.x + width, p.y + kbH), m_scale);
     skin::Felt(dl, p, width, m_scale);
 
     // marks on the keys a sample was recorded on; octave names under the C keys
@@ -1060,6 +1085,8 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
         ImGui::TextDisabled("Click to play; lower on the key plays louder.");
         ImGui::EndTooltip();
     }
+
+    ImGui::PopClipRect();
 
     // legend
     ImGui::PushFont(m_fontSmall);
@@ -1158,10 +1185,10 @@ void EditorUi::UpdateMeter()
     }
 }
 
-void EditorUi::DrawOutputColumn()
+void EditorUi::DrawOutputColumn(float height)
 {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8 * m_scale, 10 * m_scale));
-    ImGui::BeginChild("##output", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::BeginChild("##output", ImVec2(0, height), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     skin::PanelBackground(ImGui::GetStyle().ChildRounding, m_scale);
     const float w = ImGui::GetContentRegionAvail().x;
 
@@ -1481,6 +1508,10 @@ void EditorUi::DrawCloud()
         ImGui::SameLine();
         if (m_cloudMode == CloudMode::Catalog)
         {
+            // the search starts where the results start, over the column right of the categories
+            const float lineW = ImGui::GetContentRegionMax().x - ImGui::GetWindowContentRegionMin().x;
+            const float resultsX = ImGui::GetWindowContentRegionMin().x + CategoryTreeWidth(lineW, m_scale) + st.ItemSpacing.x;
+            if (ImGui::GetCursorPosX() < resultsX) ImGui::SetCursorPosX(resultsX);
             const float searchBtnW = buttonW("Search");
             ImGui::SetNextItemWidth(std::max(80.0f * m_scale, ImGui::GetContentRegionAvail().x - searchBtnW - accountW - st.ItemSpacing.x * 3));
             const bool enter = ImGui::InputTextWithHint("##search", "Search instruments: piano, strings, 808...", m_search, sizeof m_search,
@@ -1597,7 +1628,7 @@ void EditorUi::DrawCloud()
         else if (m_cloudMode == CloudMode::Catalog)
         {
             // categories on the left, like the web keyboard's browser
-            const float treeW = std::min(230.0f * m_scale, ImGui::GetContentRegionAvail().x * 0.3f);
+            const float treeW = CategoryTreeWidth(ImGui::GetContentRegionAvail().x, m_scale);
             ImGui::BeginChild("##tree", ImVec2(treeW, -statusH), ImGuiChildFlags_Borders);
             DrawCategoryTree(v, cp);
             ImGui::EndChild();

@@ -318,6 +318,14 @@ void KeyDepth(ImDrawList* dl, ImVec2 a, ImVec2 b, uint32_t fill, bool black, flo
     dl->AddLine(ImVec2(a.x + 1.5f * scale, a.y), ImVec2(a.x + 1.5f * scale, b.y - h * 0.16f), White(0.12f), 1.0f);
 }
 
+void CheekShadows(ImDrawList* dl, ImVec2 a, ImVec2 b, float scale)
+{
+    if (!Th().skeuo || !Th().cheeks) return;
+    const float w = 5 * scale;
+    dl->AddRectFilledMultiColor(a, ImVec2(a.x + w, b.y), Black(0.35f), Black(0.0f), Black(0.0f), Black(0.35f));
+    dl->AddRectFilledMultiColor(ImVec2(b.x - w, a.y), b, Black(0.0f), Black(0.35f), Black(0.35f), Black(0.0f));
+}
+
 void Felt(ImDrawList* dl, ImVec2 a, float width, float scale)
 {
     const Theme& t = Th();

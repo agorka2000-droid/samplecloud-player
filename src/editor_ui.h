@@ -59,7 +59,7 @@ private:
     void DrawInstrument();
     void DrawModules(float height);
     void DrawKeyboard(const KeyMap* map, float height);
-    void DrawOutputColumn();
+    void DrawOutputColumn(float height);
     void DrawVolumeFader(float width, float height);
     void DrawAbout();
     void DrawSettings();

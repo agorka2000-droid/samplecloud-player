@@ -40,6 +40,8 @@ void FaderCap(ImDrawList* dl, ImVec2 a, ImVec2 b, bool hot, bool active, float s
 
 /// Depth on a key already filled with its color (black keys get a bevel at the front).
 void KeyDepth(ImDrawList* dl, ImVec2 a, ImVec2 b, uint32_t fill, bool black, float rounding, float scale);
+/// Shadows of the cheeks on a keyboard that runs up to them.
+void CheekShadows(ImDrawList* dl, ImVec2 a, ImVec2 b, float scale);
 /// The felt strip above the keys and its shadow.
 void Felt(ImDrawList* dl, ImVec2 a, float width, float scale);
 
