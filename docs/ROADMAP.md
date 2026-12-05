@@ -63,7 +63,8 @@ Next: tempo-synced delay, a limiter, velocity curve, the active keyswitch on the
 
 ## Later
 
-- macOS editor (NSView + Metal) and signed, notarized builds; Linux editor (X11 + OpenGL).
+- macOS editor (NSView + Metal): written, built in CI, to try in DAWs (Retina, input methods,
+  file drop); signed, notarized builds; Linux editor (X11 + OpenGL).
 - Standalone app via clap-wrapper; its URL-scheme support could open sample.cloud links.
 - Installers that carry the third-party license texts.
 - Polyphony, oversampling and sample-quality settings, Dear ImGui 1.92+.

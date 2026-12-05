@@ -94,7 +94,17 @@ if(WIN32)
         ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp)
     target_link_libraries(scp_imgui PUBLIC d3d11 dxgi d3dcompiler dwmapi)
 elseif(APPLE)
-    # The macOS editor (imgui_impl_osx + imgui_impl_metal) is not implemented yet.
+    # Metal renderer only: the editor's own NSView feeds the input (src/mac/editor_window_mac.mm).
+    # imgui_impl_osx is left out because its app-wide event monitor is not safe inside a plugin host.
+    set(_scp_metal ${imgui_SOURCE_DIR}/backends/imgui_impl_metal.mm)
+    target_sources(scp_imgui PRIVATE ${_scp_metal})
+    # Objective-C class names are process-wide: give the backend's classes our own names, so that
+    # another plugin with its own (other) copy of Dear ImGui in the same host cannot collide with them.
+    string(REPLACE "." "_" SCP_OBJC_SUFFIX "${PROJECT_VERSION}")
+    set_source_files_properties(${_scp_metal} PROPERTIES COMPILE_DEFINITIONS
+        "MetalBuffer=SCP_MetalBuffer_${SCP_OBJC_SUFFIX};FramebufferDescriptor=SCP_FramebufferDescriptor_${SCP_OBJC_SUFFIX};MetalContext=SCP_MetalContext_${SCP_OBJC_SUFFIX}")
+    target_compile_options(scp_imgui PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+    target_link_libraries(scp_imgui PUBLIC "-framework Metal" "-framework QuartzCore" "-framework Foundation")
 else()
     # The Linux editor (X11 + imgui_impl_opengl3) is not implemented yet.
 endif()

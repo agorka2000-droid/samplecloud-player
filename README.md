@@ -15,7 +15,7 @@ The plugin is native CLAP, wrapped to VST3 with
 | | |
 |---|---|
 | Windows | CLAP + VST3 with editor |
-| macOS | builds CLAP, VST3 and AUv2 without an editor yet |
+| macOS | CLAP, VST3 and AUv2 with editor (built in CI; not yet tried in a DAW) |
 | Linux | builds CLAP and VST3 without an editor yet |
 
 What works (milestone 1): open a local `.sfz` (button or drag and drop), see what was loaded and
@@ -23,7 +23,7 @@ which opcodes are not supported, automatable Volume, CLAP notes or raw MIDI (not
 bend, aftertouch, program change), the instrument path saved with the project. Loading runs in
 the background; offline bounces wait for it, so renders never start silent.
 
-sample.cloud (milestone 2, Windows editor): the sample.cloud tab searches the catalog without an
+sample.cloud (milestone 2): the sample.cloud tab searches the catalog without an
 account; signing in uses the device flow (a code confirmed in the browser), and the session is kept
 in the OS credential store for every instance. Load gets the program into your sample.cloud
 library, downloads it with hash checks into the local library folder shared with the sample.cloud
@@ -34,7 +34,7 @@ category tree with counts, character and genre. The cloud code is the separate
 [samplecloud-cpp](https://github.com/agorka2000-droid/samplecloud-cpp) library. Previews are
 next, see [docs/ROADMAP.md](docs/ROADMAP.md).
 
-Sound (Windows editor, every control a host parameter): an on-screen keyboard that shows which
+Sound (every control a host parameter): an on-screen keyboard that shows which
 keys sound, which have a sample of their own and which play a neighbour's sample retuned, velocity
 layers, keyswitches and the keys being played, and plays with the mouse; an amp envelope (the
 instrument's own, or your ADSR for every key and layer); a low, high or band pass filter; chorus,
@@ -83,6 +83,7 @@ Without `--sfz` it writes a small test instrument. It loads the instrument throu
 saved state, renders a few notes offline into `render.wav`, and checks that they are audible,
 that the Volume parameter mutes, and that the state (path, volume, sample.cloud asset id)
 round-trips. `SCP_EDITOR_TAB=cloud` opens the editor on the sample.cloud tab. `ctest` runs it as `scp_render`.
+`--gui` opens a window on Windows only; on macOS the test checks that the editor (cocoa) is built in.
 The VST3 build passes Steinberg's validator (build it from the VST3 SDK in
 `build/cpm/vst3sdk` with `SMTG_ENABLE_VST3_HOSTING_EXAMPLES=ON`).
 
@@ -92,6 +93,7 @@ The VST3 build passes Steinberg's validator (build it from the VST3 SDK in
 src/                 plugin (CLAP API), sfizz engine wrapper, state, ImGui editor,
                      cloud_session (sample.cloud sign-in, search, downloads on worker threads)
 src/win32/           Windows editor window (child HWND + Direct3D 11) and OS services
+src/mac/             macOS editor view (child NSView + Metal) and OS services
 tools/scp_test_host  command-line host used by the tests
 external/sfizz       sfizz fork (submodule, branch samplecloud)
 cmake/               dependencies

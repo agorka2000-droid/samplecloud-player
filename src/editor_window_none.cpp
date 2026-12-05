@@ -1,4 +1,4 @@
-// Platforms without an editor yet (macOS, Linux): the plugin runs without a GUI.
+// Platforms without an editor yet (Linux): the plugin runs without a GUI.
 
 #include "editor_window.h"
 

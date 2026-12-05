@@ -648,6 +648,18 @@ int main(int argcRaw, char** argvRaw)
 
 #if defined(_WIN32)
     if (guiSeconds >= 0) RunGui(plugin, guiSeconds, screenshot);
+#elif defined(__APPLE__)
+    // No window here: check that the editor is built in (cocoa) and that create/destroy work.
+    if (const auto* gui = static_cast<const clap_plugin_gui*>(plugin->get_extension(plugin, CLAP_EXT_GUI)))
+    {
+        Check(gui->is_api_supported(plugin, CLAP_WINDOW_API_COCOA, false), "gui supports cocoa embedding");
+        Check(gui->create(plugin, CLAP_WINDOW_API_COCOA, false), "gui.create");
+        uint32_t w = 0, h = 0;
+        Check(gui->get_size(plugin, &w, &h) && w > 0 && h > 0, "gui.get_size");
+        gui->destroy(plugin);
+    }
+    else
+        Check(false, "plugin has a gui extension");
 #endif
 
     plugin->destroy(plugin);

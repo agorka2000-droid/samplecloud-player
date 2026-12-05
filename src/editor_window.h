@@ -3,8 +3,8 @@
 // a GPU swap chain and one Dear ImGui context per plugin instance. The ImGui content itself is
 // EditorUi (editor_ui.h), shared by all platforms.
 //
-// Implementations: win32/editor_window_win32.cpp (Win32 + D3D11).
-// Planned: mac/editor_window_mac.mm (NSView + Metal), linux/editor_window_x11.cpp (X11 + OpenGL).
+// Implementations: win32/editor_window_win32.cpp (Win32 + D3D11), mac/editor_window_mac.mm (NSView + Metal).
+// Planned: linux/editor_window_x11.cpp (X11 + OpenGL).
 
 #include <clap/clap.h>
 

@@ -21,6 +21,8 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 if(APPLE)
     enable_language(OBJC OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 17)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
 endif()
 
 include(cmake/Dependencies.cmake)
@@ -85,9 +87,12 @@ if(WIN32)
     list(APPEND SCP_SOURCES
         src/win32/editor_platform_win32.cpp
         src/win32/editor_window_win32.cpp)
+elseif(APPLE)
+    list(APPEND SCP_SOURCES
+        src/mac/editor_platform_mac.mm
+        src/mac/editor_window_mac.mm)
 else()
-    # Planned: src/mac/editor_window_mac.mm (NSView child + Metal), src/mac/editor_platform_mac.mm
-    # (NSOpenPanel, NSWorkspace); src/linux/editor_window_x11.cpp (X11 child + OpenGL3),
+    # Planned: src/linux/editor_window_x11.cpp (X11 child + OpenGL3),
     # src/linux/editor_platform_linux.cpp (xdg-desktop-portal / zenity, xdg-open).
     message(STATUS "SampleCloud Player: no editor on this platform yet - building without a GUI")
     list(REMOVE_ITEM SCP_SOURCES src/editor_ui.cpp src/skin.cpp)
@@ -102,6 +107,11 @@ target_link_libraries(SampleCloudPlayer-impl
 if(WIN32)
     target_link_libraries(SampleCloudPlayer-impl PRIVATE scp_imgui ole32 shell32 uuid)
     target_compile_definitions(SampleCloudPlayer-impl PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+elseif(APPLE)
+    target_link_libraries(SampleCloudPlayer-impl PRIVATE scp_imgui "-framework Cocoa" "-framework Metal" "-framework QuartzCore")
+    target_compile_options(SampleCloudPlayer-impl PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+    # Objective-C class names are process-wide: suffix them with the version (editor_window_mac.mm).
+    target_compile_definitions(SampleCloudPlayer-impl PRIVATE SCP_OBJC_SUFFIX=_${SCP_OBJC_SUFFIX})
 endif()
 scp_set_warnings(SampleCloudPlayer-impl)
 set_target_properties(SampleCloudPlayer-impl PROPERTIES FOLDER plugin)
