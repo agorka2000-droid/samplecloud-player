@@ -184,6 +184,11 @@ void EditorUi::OnFileDropped(const std::string& utf8Path)
 
 void EditorUi::Frame()
 {
+    // A finished download is normally handed over by the host's main-thread callback, but some
+    // wrappers only serve it while the plugin is active (clap-wrapper's VST3 idle timer). The
+    // editor runs on the main thread too, so it takes the program as soon as it is ready.
+    m_plugin.OnMainThread();
+
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(vp->WorkSize);

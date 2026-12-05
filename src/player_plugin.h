@@ -43,6 +43,9 @@ public:
     /// The sample.cloud side of this instance, created on first use.
     CloudSession& Cloud();
     CloudSession* CloudIfStarted() { return m_cloud.get(); }
+    /// Main-thread work the plugin asked for (a finished download to load). clap on_main_thread;
+    /// the editor also calls it every frame, since some wrappers serve on_main_thread late.
+    void OnMainThread();
     double VolumeDb() const { return m_volumeDb.load(std::memory_order_relaxed); }
     void BeginVolumeGesture();
     void SetVolumeFromUi(double db);
@@ -56,7 +59,6 @@ private:
     // clap_plugin
     bool Init();
     bool Activate(double sampleRate, uint32_t minFrames, uint32_t maxFrames);
-    void OnMainThread();
     void Deactivate();
     clap_process_status Process(const clap_process* process);
     const void* GetExtension(const char* id);
