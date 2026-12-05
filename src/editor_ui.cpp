@@ -136,24 +136,25 @@ EditorUi::EditorUi(PlayerPlugin& plugin, void* nativeWindow) : m_plugin(plugin),
     if (const char* theme = std::getenv("SCP_EDITOR_THEME")) UseTheme(theme);
 }
 
-void EditorUi::SetupFontsAndStyle(float scale)
+void EditorUi::SetupFontsAndStyle(float scale, float rasterizerDensity)
 {
     m_scale = scale;
     ImGuiIO& io = ImGui::GetIO();
     io.Fonts->Clear();
 
     const std::vector<fs::path> files = platform::UIFontFiles();
+    ImFontConfig cfg;
+    cfg.RasterizerDensity = rasterizerDensity; // glyphs at the display's pixel density
     auto addFont = [&](size_t fileIndex, float px) -> ImFont* {
         std::error_code ec;
         for (size_t i = fileIndex; i < files.size(); i++)
             if (fs::exists(files[i], ec))
-                if (ImFont* f = io.Fonts->AddFontFromFileTTF(files[i].u8string().c_str(), px * scale, nullptr,
-                                                             io.Fonts->GetGlyphRangesCyrillic()))
+                if (ImFont* f = io.Fonts->AddFontFromFileTTF(files[i].u8string().c_str(), px * scale, &cfg, io.Fonts->GetGlyphRangesCyrillic()))
                     return f;
         if (fileIndex > 0 && !files.empty() && fs::exists(files[0], ec))
-            if (ImFont* f = io.Fonts->AddFontFromFileTTF(files[0].u8string().c_str(), px * scale, nullptr, io.Fonts->GetGlyphRangesCyrillic()))
+            if (ImFont* f = io.Fonts->AddFontFromFileTTF(files[0].u8string().c_str(), px * scale, &cfg, io.Fonts->GetGlyphRangesCyrillic()))
                 return f;
-        ImFontConfig def;
+        ImFontConfig def = cfg;
         def.SizePixels = px * scale;
         return io.Fonts->AddFontDefault(&def);
     };
@@ -166,7 +167,8 @@ void EditorUi::SetupFontsAndStyle(float scale)
     // AddImage in any color and needs nothing from the platform's renderer. It is scaled to its size
     // on screen here (an area average), not by the texture sampler.
     {
-        const int h = std::max(8, int(std::lround(24.0f * scale)));
+        m_logoDensity = std::max(1.0f, rasterizerDensity);
+        const int h = std::max(8, int(std::lround(24.0f * scale * m_logoDensity)));
         const int w = std::max(8, int(std::lround(float(kLogoWidth) * float(h) / float(kLogoHeight))));
         m_logoRect = io.Fonts->AddCustomRectRegular(w, h);
         io.Fonts->Build();
@@ -385,7 +387,7 @@ void EditorUi::DrawHeader()
     {
         ImVec2 uv0, uv1;
         ImGui::GetIO().Fonts->CalcCustomRectUV(logo, &uv0, &uv1);
-        const ImVec2 size(float(logo->Width), float(logo->Height));
+        const ImVec2 size(float(logo->Width) / m_logoDensity, float(logo->Height) / m_logoDensity);
         const ImVec2 lp = ImGui::GetCursorScreenPos();
         ImGui::Dummy(ImVec2(size.x, h));
         const ImVec2 a(lp.x, std::round(y0 + (h - size.y) * 0.5f));
