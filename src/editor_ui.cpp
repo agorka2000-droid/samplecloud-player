@@ -194,16 +194,26 @@ void EditorUi::Frame()
     // wrappers only serve it while the plugin is active (clap-wrapper's VST3 idle timer). The
     // editor runs on the main thread too, so it takes the program as soon as it is ready.
     m_plugin.OnMainThread();
+    UpdateMeter();
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(vp->WorkSize);
     ImGui::Begin("##main", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
-    DrawHeader();
 
-    // Tabs fill the window above the volume row.
-    const float volumeRowH = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
+    // one header line: name and version, the tabs, About at the right end
+    ImGui::PushFont(m_fontTitle);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (ImGui::GetFrameHeight() - ImGui::GetFontSize()) * 0.5f - 1 * m_scale);
+    ImGui::TextUnformatted(SCP_NAME);
+    ImGui::PopFont();
+    ImGui::SameLine();
+    ImGui::PushFont(m_fontSmall);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (ImGui::GetFrameHeight() - ImGui::GetFontSize()) * 0.5f);
+    ImGui::TextDisabled("v" SCP_VERSION);
+    ImGui::PopFont();
+    ImGui::SameLine(0, 24 * m_scale);
+    Tab shownTab = m_tab;
     if (ImGui::BeginTabBar("##tabs"))
     {
         // A requested tab stays requested until it is the one shown (SetSelected may need a frame).
@@ -213,27 +223,32 @@ void EditorUi::Frame()
         auto shown = [&](Tab t) {
             if (select && wanted == t) m_selectTab = false;
             if (!m_selectTab) m_tab = t;
+            shownTab = t;
         };
         if (ImGui::BeginTabItem("Instrument", nullptr, tabFlags(Tab::Instrument)))
         {
             shown(Tab::Instrument);
-            ImGui::BeginChild("##instrumentTab", ImVec2(0, -volumeRowH), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
-            DrawInstrument();
-            ImGui::EndChild();
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("sample.cloud", nullptr, tabFlags(Tab::Cloud)))
         {
             shown(Tab::Cloud);
-            ImGui::BeginChild("##cloudTab", ImVec2(0, -volumeRowH), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
-            DrawCloud();
-            ImGui::EndChild();
             ImGui::EndTabItem();
         }
+        if (ImGui::TabItemButton("About", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip)) m_openAbout = true;
         ImGui::EndTabBar();
     }
-    ImGui::Separator();
-    DrawOutputStrip();
+
+    // the tab's page, and the output column (pan, volume, meter) beside it on every tab
+    const float columnW = 112 * m_scale;
+    ImGui::BeginChild("##page", ImVec2(-(columnW + ImGui::GetStyle().ItemSpacing.x), 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    if (shownTab == Tab::Instrument)
+        DrawInstrument();
+    else
+        DrawCloud();
+    ImGui::EndChild();
+    ImGui::SameLine();
+    DrawOutputColumn();
     DrawAbout();
     ImGui::End();
 
@@ -241,21 +256,6 @@ void EditorUi::Frame()
     auto actions = std::move(m_actions);
     m_actions.clear();
     for (auto& a : actions) a();
-}
-
-void EditorUi::DrawHeader()
-{
-    ImGui::PushFont(m_fontTitle);
-    ImGui::TextUnformatted(SCP_NAME);
-    ImGui::PopFont();
-    ImGui::SameLine();
-    ImGui::PushFont(m_fontSmall);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("v" SCP_VERSION);
-    ImGui::PopFont();
-
-    ImGui::SameLine(RightAlignedX("About"));
-    if (ImGui::Button("About")) m_openAbout = true;
 }
 
 void EditorUi::DrawInstrument()
@@ -371,14 +371,14 @@ float EditorUi::KnobWidth(float diameter) const
     return std::max(diameter, m_fontSmall->FontSize * 4.2f);
 }
 
-void EditorUi::Knob(clap_id param, const char* label, float diameter, bool enabled)
+void EditorUi::Knob(clap_id param, const char* label, float diameter, bool enabled, float cellWidth)
 {
     ImGui::PushID(int(param));
     ImGui::BeginGroup();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float smallH = m_fontSmall->FontSize;
-    const float cellW = KnobWidth(diameter);
+    const float cellW = cellWidth > 0 ? std::max(cellWidth, diameter) : KnobWidth(diameter);
     const ImVec2 size(cellW, diameter + smallH * 2 + 6 * m_scale);
 
     ImGui::BeginDisabled(!enabled);
@@ -469,10 +469,11 @@ void EditorUi::Switch(clap_id param, const char* const* labels, int count, float
 
 void EditorUi::DrawModules(float height)
 {
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * m_scale, 10 * m_scale)); // more room for the knobs
     const ImGuiStyle& st = ImGui::GetStyle();
     const float total = ImGui::GetContentRegionAvail().x;
     const float gap = st.ItemSpacing.x;
-    const float weights[5] = {1.75f, 1.3f, 1.0f, 1.0f, 1.0f};
+    const float weights[5] = {1.5f, 1.2f, 1.15f, 1.15f, 1.15f};
     float sum = 0;
     for (float w : weights) sum += w;
     const float unit = (total - gap * 4) / sum;
@@ -498,16 +499,22 @@ void EditorUi::DrawModules(float height)
         const float w = ImGui::GetContentRegionAvail().x;
         const float cell = w / float(knobs.size());
         const float d = std::min(diameter, cell - 6 * m_scale);
-        const float knobW = KnobWidth(d);
+        const float knobW = std::min(KnobWidth(d), cell);
         const float x0 = ImGui::GetCursorPosX();
         const float y = ImGui::GetCursorPosY();
         int i = 0;
         for (const auto& [id, label] : knobs)
         {
             ImGui::SetCursorPos(ImVec2(x0 + cell * float(i) + (cell - knobW) * 0.5f, y));
-            Knob(id, label, d, enabled);
+            Knob(id, label, d, enabled, knobW);
             ++i;
         }
+    };
+    // the knob rows of all modules share one baseline at the bottom of the panels
+    const float knobTextH = m_fontSmall->FontSize * 2 + 6 * m_scale;
+    auto toBottom = [&](int count, float diameter) {
+        const float d = std::min(diameter, ImGui::GetContentRegionAvail().x / float(count) - 6 * m_scale);
+        ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(), ImGui::GetContentRegionMax().y - knobTextH - d));
     };
     auto screen = [&](float h) {
         const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -555,6 +562,7 @@ void EditorUi::DrawModules(float height)
             dl->AddText(ImVec2(p.x + (size.x - ts.x) * 0.5f, p.y + (size.y - ts.y) * 0.5f), Col(kTextDim), t);
             ImGui::PopFont();
         }
+        toBottom(4, knobD);
         knobRow({{kParamAttack, "Attack"}, {kParamDecay, "Decay"}, {kParamSustain, "Sustain"}, {kParamRelease, "Release"}}, custom, knobD);
     }
     ImGui::EndChild();
@@ -598,6 +606,7 @@ void EditorUi::DrawModules(float height)
         ImDrawList* dl = ImGui::GetWindowDrawList();
         dl->AddLine(ImVec2(p.x + pad, p.y + pad + h * 0.5f), ImVec2(p.x + size.x - pad, p.y + pad + h * 0.5f), Col(kBorder));
         dl->AddPolyline(pts, kPoints, Col(kAccent, ftype == kFilterOff ? 0.35f : 1.0f), ImDrawFlags_None, 2 * m_scale);
+        toBottom(2, knobD);
         knobRow({{kParamCutoff, "Cutoff"}, {kParamResonance, "Resonance"}}, ftype != kFilterOff, knobD);
     }
     ImGui::EndChild();
@@ -620,12 +629,14 @@ void EditorUi::DrawModules(float height)
         ImGui::SameLine();
         const Fx& f = fx[i];
         begin(f.id, f.title, weights[2 + i], m_plugin.ParamValue(f.mix) > 0.0005);
-        // two knobs above the mix when there is room, else three in a row
+        // three knobs in a row, at the bottom like the other modules' knobs; two rows only when the
+        // panel is too narrow for the values under three dials
         const float textH = m_fontSmall->FontSize * 2 + 6 * m_scale;
         const float top = ImGui::GetCursorPosY();
         const float availH = ImGui::GetContentRegionMax().y - top;
+        const float cell = ImGui::GetContentRegionAvail().x / 3;
         const float twoRowD = std::min(knobD, (availH - textH * 2 - 6 * m_scale) / 2);
-        if (twoRowD >= 26 * m_scale)
+        if (cell < m_fontSmall->FontSize * 3.4f && twoRowD >= 22 * m_scale)
         {
             const float gapY = std::max(0.0f, (availH - (textH + twoRowD) * 2) / 3);
             ImGui::SetCursorPosY(top + gapY);
@@ -634,9 +645,13 @@ void EditorUi::DrawModules(float height)
             knobRow({{f.mix, "Mix"}}, true, twoRowD);
         }
         else
+        {
+            toBottom(3, knobD);
             knobRow({{f.a, f.la}, {f.b, f.lb}, {f.mix, "Mix"}}, true, knobD);
+        }
         ImGui::EndChild();
     }
+    ImGui::PopStyleVar();
 }
 
 // ---- keyboard --------------------------------------------------------------------------------------
@@ -685,8 +700,11 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
 
     const ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("##keyboard", ImVec2(width, kbH));
-    ImGui::Dummy(ImVec2(width, namesH - ImGui::GetStyle().ItemSpacing.y));
+    // the button's state, read before the names strip below becomes the last item
     const bool hovered = ImGui::IsItemHovered();
+    const bool activated = ImGui::IsItemActivated();
+    const bool active = ImGui::IsItemActive();
+    ImGui::Dummy(ImVec2(width, namesH - ImGui::GetStyle().ItemSpacing.y));
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
     // geometry
@@ -718,18 +736,18 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
         const float h = IsBlack(key) ? bh : kbH;
         return std::clamp(0.25f + 0.75f * (mouse.y - p.y) / h, 0.05f, 1.0f);
     };
-    if (ImGui::IsItemActivated() && under >= 0)
+    if (activated && under >= 0)
     {
         m_mouseKey = under;
         m_plugin.PlayNoteFromUi(under, velocityAt(under));
     }
-    else if (ImGui::IsItemActive() && under != m_mouseKey && under >= 0)
+    else if (active && under != m_mouseKey && under >= 0)
     {
         if (m_mouseKey >= 0) m_plugin.StopNoteFromUi(m_mouseKey);
         m_mouseKey = under;
         m_plugin.PlayNoteFromUi(under, velocityAt(under));
     }
-    if (!ImGui::IsItemActive() && m_mouseKey >= 0)
+    if (!active && m_mouseKey >= 0)
     {
         m_plugin.StopNoteFromUi(m_mouseKey);
         m_mouseKey = -1;
@@ -852,58 +870,40 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
     ImGui::PopFont();
 }
 
-// ---- volume, pan, meter -------------------------------------------------------------------------
+// ---- output: pan, volume fader, meter ------------------------------------------------------------
 
-void EditorUi::DrawOutputStrip()
+namespace
 {
-    const ImGuiStyle& st = ImGui::GetStyle();
-    auto slider = [&](clap_id id, float width, const char* tip) {
-        float v = float(m_plugin.ParamValue(id));
-        ImGui::SetNextItemWidth(width);
-        // volume: a number format, so Ctrl+click can type a value; pan: its text ("L30", "C")
-        std::string fmt = id == kParamVolume && v > float(Param(id).min) + 1e-3f ? std::string("%.1f dB") : FormatParam(id, v);
-        if (id != kParamVolume)
-            for (size_t i = 0; i < fmt.size(); ++i) // a literal format: escape '%'
-                if (fmt[i] == '%') fmt.insert(i++, "%");
-        const ParamSpec& spec = Param(id);
-        const bool changed = ImGui::SliderFloat((std::string("##") + spec.key).c_str(), &v, float(spec.min), float(spec.max), fmt.c_str());
-        if (ImGui::IsItemActivated())
-        {
-            m_dragParam = id;
-            m_plugin.BeginGesture(id);
-        }
-        if (changed) m_plugin.SetParamFromUi(id, v);
-        if (ImGui::IsItemDeactivated() && m_dragParam == id)
-        {
-            m_dragParam = CLAP_INVALID_ID;
-            m_plugin.EndGesture(id);
-        }
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) m_plugin.ChangeParamFromUi(id, spec.def);
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s", tip);
-    };
+// Fader taper shared by the fader and the meter: more travel near 0 dB, the bottom is silence.
+struct TaperPoint
+{
+    float db, pos;
+};
+constexpr TaperPoint kTaper[] = {{-60, 0.0f}, {-40, 0.12f}, {-24, 0.3f}, {-12, 0.5f}, {-6, 0.62f}, {0, 0.78f}, {6, 0.9f}, {12, 1.0f}};
+constexpr int kTaperN = int(sizeof(kTaper) / sizeof(kTaper[0]));
 
-    const float voicesW = ImGui::CalcTextSize("Voices: 000").x + 4 * m_scale;
-    const float panW = 90 * m_scale;
-    const float meterW = 150 * m_scale;
-    const float labelsW = ImGui::CalcTextSize("Volume").x + ImGui::CalcTextSize("Pan").x;
-    const float volW = std::max(80.0f * m_scale, ImGui::GetContentRegionAvail().x - voicesW - panW - meterW - labelsW - st.ItemSpacing.x * 6);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Volume");
-    ImGui::SameLine();
-    slider(kParamVolume, volW, "Right-click: 0 dB. Ctrl+click: type a value.");
-    ImGui::SameLine();
-    DrawMeter(meterW, ImGui::GetFrameHeight());
-    ImGui::SameLine();
-    ImGui::TextUnformatted("Pan");
-    ImGui::SameLine();
-    slider(kParamPan, panW, "Right-click: center. Ctrl+click: type a value.");
-    ImGui::SameLine();
-    ImGui::TextDisabled("Voices: %d", m_plugin.Engine().activeVoices.load(std::memory_order_relaxed));
+float PosOfDb(float db)
+{
+    if (db <= kTaper[0].db) return 0.0f;
+    for (int i = 1; i < kTaperN; ++i)
+        if (db <= kTaper[i].db)
+            return kTaper[i - 1].pos + (kTaper[i].pos - kTaper[i - 1].pos) * (db - kTaper[i - 1].db) / (kTaper[i].db - kTaper[i - 1].db);
+    return 1.0f;
 }
 
-void EditorUi::DrawMeter(float width, float height)
+float DbOfPos(float pos)
 {
-    // peak levels with a fall-off and a held peak; red once anything went over 0 dBFS
+    if (pos <= 0.0f) return kTaper[0].db;
+    for (int i = 1; i < kTaperN; ++i)
+        if (pos <= kTaper[i].pos)
+            return kTaper[i - 1].db + (kTaper[i].db - kTaper[i - 1].db) * (pos - kTaper[i - 1].pos) / (kTaper[i].pos - kTaper[i - 1].pos);
+    return kTaper[kTaperN - 1].db;
+}
+} // namespace
+
+void EditorUi::UpdateMeter()
+{
+    // peak levels with a fall-off and a held peak; the lamp lights once anything went over 0 dBFS
     float peak[2];
     m_plugin.TakePeaks(peak[0], peak[1]);
     const double now = ImGui::GetTime();
@@ -919,42 +919,169 @@ void EditorUi::DrawMeter(float width, float height)
         }
         if (peak[c] > 1.0f) m_clipped = true;
     }
+}
 
+void EditorUi::DrawOutputColumn()
+{
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8 * m_scale, 10 * m_scale));
+    ImGui::BeginChild("##output", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    const float w = ImGui::GetContentRegionAvail().x;
+
+    // pan on top
+    const float panD = 34 * m_scale;
+    const float panW = std::min(KnobWidth(panD), w);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (w - panW) * 0.5f);
+    Knob(kParamPan, "Pan", panD, true, panW);
+
+    // the fader with the meter beside it, then the value and the voices under it
+    ImGui::PushFont(m_fontSmall);
+    const float valueH = ImGui::GetFrameHeight();
+    const float voicesH = ImGui::GetTextLineHeight();
+    ImGui::PopFont();
+    const float faderH = ImGui::GetContentRegionAvail().y - valueH - voicesH - ImGui::GetStyle().ItemSpacing.y * 2;
+    DrawVolumeFader(w, std::max(faderH, 80.0f * m_scale));
+
+    // the value: drag sideways, or Ctrl+click / double-click to type it
+    ImGui::PushFont(m_fontSmall);
+    const ParamSpec& spec = Param(kParamVolume);
+    float v = float(m_plugin.ParamValue(kParamVolume));
+    ImGui::SetNextItemWidth(w);
+    const bool muted = v <= float(spec.min) + 1e-3f;
+    const bool changed = ImGui::DragFloat("##volumeValue", &v, 0.1f, float(spec.min), float(spec.max), muted ? "-inf dB" : "%.1f dB",
+                                          ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemActivated())
+    {
+        m_dragParam = kParamVolume;
+        m_plugin.BeginGesture(kParamVolume);
+    }
+    if (changed) m_plugin.SetParamFromUi(kParamVolume, v);
+    if (ImGui::IsItemDeactivated() && m_dragParam == kParamVolume)
+    {
+        m_dragParam = CLAP_INVALID_ID;
+        m_plugin.EndGesture(kParamVolume);
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Volume. Ctrl+click or double-click to type a value.");
+
+    const std::string voices = std::to_string(m_plugin.Engine().activeVoices.load(std::memory_order_relaxed)) + " voices";
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (w - ImGui::CalcTextSize(voices.c_str()).x) * 0.5f);
+    ImGui::TextDisabled("%s", voices.c_str());
+    ImGui::PopFont();
+
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+}
+
+void EditorUi::DrawVolumeFader(float width, float height)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton("##meter", ImVec2(width, height));
+    ImGui::PushFont(m_fontSmall);
+    const float fontH = ImGui::GetFontSize();
+
+    // columns: scale labels | fader | meter L, R
+    const float labelW = ImGui::CalcTextSize("-24").x;
+    const float faderW = 18 * m_scale;
+    const float barW = 7 * m_scale, barGap = 2 * m_scale;
+    const float meterW = barW * 2 + barGap;
+    const float gap = 5 * m_scale;
+    const float total = labelW + gap + faderW + gap + meterW;
+    const float x0 = p.x + std::max(0.0f, (width - total) * 0.5f);
+    const float xLabel = x0, xFader = x0 + labelW + gap, xMeter = xFader + faderW + gap;
+
+    // vertical travel: room for the cap at both ends, the clip lamp above the meter
+    const float lampH = 5 * m_scale;
+    const float capH = 12 * m_scale;
+    const float top = p.y + lampH + 4 * m_scale + capH * 0.5f;
+    const float bottom = p.y + height - capH * 0.5f;
+    const float travel = bottom - top;
+    auto yOf = [&](float db) { return bottom - travel * PosOfDb(db); };
+
+    // fader
+    ImGui::SetCursorScreenPos(ImVec2(xLabel, p.y));
+    ImGui::InvisibleButton("##volumeFader", ImVec2(labelW + gap + faderW, height));
+    const bool hovered = ImGui::IsItemHovered();
+    const bool active = ImGui::IsItemActive();
+    const double value = m_plugin.ParamValue(kParamVolume);
+    float pos = PosOfDb(float(value));
+    const ImGuiIO& io = ImGui::GetIO();
+    if (ImGui::IsItemActivated())
+    {
+        m_dragParam = kParamVolume;
+        m_plugin.BeginGesture(kParamVolume);
+        // a click beside the cap moves it there; a click on the cap only grabs it
+        const float capY = bottom - travel * pos;
+        if (std::fabs(io.MousePos.y - capY) > capH * 0.6f)
+        {
+            pos = std::clamp((bottom - io.MousePos.y) / travel, 0.0f, 1.0f);
+            m_plugin.SetParamFromUi(kParamVolume, DbOfPos(pos));
+        }
+    }
+    else if (active && io.MouseDelta.y != 0.0f)
+    {
+        pos = std::clamp(pos - io.MouseDelta.y / (travel * (io.KeyShift ? 8.0f : 1.0f)), 0.0f, 1.0f);
+        m_plugin.SetParamFromUi(kParamVolume, DbOfPos(pos));
+    }
+    if (ImGui::IsItemDeactivated() && m_dragParam == kParamVolume)
+    {
+        m_dragParam = CLAP_INVALID_ID;
+        m_plugin.EndGesture(kParamVolume);
+    }
+    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) m_plugin.ChangeParamFromUi(kParamVolume, Param(kParamVolume).def);
+    if (hovered && !active && io.MouseWheel != 0.0f)
+        m_plugin.ChangeParamFromUi(kParamVolume, DbOfPos(std::clamp(pos + io.MouseWheel * (io.KeyShift ? 0.005f : 0.025f), 0.0f, 1.0f)));
+    if (hovered && !active)
+        ImGui::SetTooltip("Volume: %s\nDrag (Shift: finer), wheel, double-click: 0 dB", FormatParam(kParamVolume, value).c_str());
+
+    // scale: ticks across fader and meter, labels on the left
+    for (float db : {12.0f, 6.0f, 0.0f, -6.0f, -12.0f, -24.0f, -40.0f, -60.0f})
+    {
+        const float y = std::round(yOf(db));
+        dl->AddLine(ImVec2(xFader, y), ImVec2(xFader + faderW, y), Col(kTextDim, db == 0.0f ? 0.6f : 0.25f));
+        const std::string t = db <= -60.0f ? "inf" : (db > 0 ? "+" : "") + std::to_string(int(db));
+        const ImVec2 ts = ImGui::CalcTextSize(t.c_str());
+        dl->AddText(ImVec2(xLabel + labelW - ts.x, y - fontH * 0.5f), Col(kTextDim, db == 0.0f ? 1.0f : 0.7f), t.c_str());
+    }
+    // track, the level below the cap, the cap
+    const float cx = xFader + faderW * 0.5f;
+    const float capY = bottom - travel * pos;
+    dl->AddRectFilled(ImVec2(cx - 2 * m_scale, top), ImVec2(cx + 2 * m_scale, bottom), Col(0x0A0D12), 2 * m_scale);
+    dl->AddRectFilled(ImVec2(cx - 2 * m_scale, capY), ImVec2(cx + 2 * m_scale, bottom), Col(kAccent, 0.55f), 2 * m_scale);
+    const ImVec2 c0(xFader, capY - capH * 0.5f), c1(xFader + faderW, capY + capH * 0.5f);
+    dl->AddRectFilled(c0, c1, Col(hovered || active ? 0x3A4558 : 0x2E3646), 3 * m_scale);
+    dl->AddRect(c0, c1, Col(kBorder), 3 * m_scale);
+    dl->AddLine(ImVec2(c0.x + 3 * m_scale, capY), ImVec2(c1.x - 3 * m_scale, capY), Col(active ? kAccentLight : kText), 2 * m_scale);
+
+    // meter: two bars on the same scale, green to -12 dB, amber to 0 dB, red above; a held peak
+    ImGui::SetCursorScreenPos(ImVec2(xMeter, p.y));
+    ImGui::InvisibleButton("##meter", ImVec2(meterW, height));
     if (ImGui::IsItemClicked()) m_clipped = false;
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Output level: L %s, R %s (peak)%s", m_holdDb[0] > -89 ? (std::to_string(int(std::round(m_holdDb[0]))) + " dB").c_str() : "-inf",
                           m_holdDb[1] > -89 ? (std::to_string(int(std::round(m_holdDb[1]))) + " dB").c_str() : "-inf",
                           m_clipped ? "\nIt went over 0 dB: turn the volume down. Click to clear." : "");
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float clipW = 6 * m_scale;
-    const float barW = width - clipW - 3 * m_scale;
-    const float gap = 2 * m_scale;
-    const float barH = (height - gap * 3) / 2;
-    constexpr float kMinDb = -60.0f, kMaxDb = 6.0f;
-    auto xOf = [&](float db) { return p.x + barW * std::clamp((db - kMinDb) / (kMaxDb - kMinDb), 0.0f, 1.0f); };
-    dl->AddRectFilled(p, ImVec2(p.x + barW, p.y + height), Col(kPanel2), 3 * m_scale);
-    for (float db : {-48.0f, -36.0f, -24.0f, -12.0f, -6.0f}) // scale ticks
-        dl->AddLine(ImVec2(xOf(db), p.y + height - 3 * m_scale), ImVec2(xOf(db), p.y + height), Col(kTextDim, 0.4f));
+    dl->AddRectFilled(ImVec2(xMeter, p.y), ImVec2(xMeter + meterW, p.y + lampH), m_clipped ? Col(kError) : Col(kPanel2), 2 * m_scale);
+    const float mTop = yOf(12.0f) - 1, mBottom = bottom + 1;
     for (int c = 0; c < 2; ++c)
     {
-        const float y0 = p.y + gap + float(c) * (barH + gap), y1 = y0 + barH;
-        const float x = xOf(m_meterDb[c]);
-        // green to -12 dB, amber to 0 dB, red above
-        const float xg = std::min(x, xOf(-12.0f)), xa = std::min(x, xOf(0.0f));
-        if (xg > p.x) dl->AddRectFilled(ImVec2(p.x + gap, y0), ImVec2(xg, y1), Col(kOk));
-        if (xa > xg) dl->AddRectFilled(ImVec2(xg, y0), ImVec2(xa, y1), Col(kWarn));
-        if (x > xa) dl->AddRectFilled(ImVec2(xa, y0), ImVec2(x, y1), Col(kError));
-        if (m_holdDb[c] > kMinDb)
+        const float bx = xMeter + float(c) * (barW + barGap);
+        dl->AddRectFilled(ImVec2(bx, mTop), ImVec2(bx + barW, mBottom), Col(0x0A0D12), 2 * m_scale);
+        if (m_meterDb[c] > -60.0f)
         {
-            const float hx = xOf(m_holdDb[c]);
-            dl->AddRectFilled(ImVec2(hx - 1.5f * m_scale, y0), ImVec2(hx, y1), Col(m_holdDb[c] > 0 ? kError : kText, 0.9f));
+            const float y = yOf(m_meterDb[c]);
+            const float yg = std::max(y, yOf(-12.0f)), ya = std::max(y, yOf(0.0f));
+            dl->AddRectFilled(ImVec2(bx, yg), ImVec2(bx + barW, mBottom), Col(kOk));
+            if (ya < yg) dl->AddRectFilled(ImVec2(bx, ya), ImVec2(bx + barW, yg), Col(kWarn));
+            if (y < ya) dl->AddRectFilled(ImVec2(bx, y), ImVec2(bx + barW, ya), Col(kError));
+        }
+        if (m_holdDb[c] > -60.0f)
+        {
+            const float hy = yOf(m_holdDb[c]);
+            dl->AddRectFilled(ImVec2(bx, hy), ImVec2(bx + barW, hy + 1.5f * m_scale), Col(m_holdDb[c] > 0 ? kError : kText, 0.9f));
         }
     }
-    const float zero = xOf(0.0f);
-    dl->AddLine(ImVec2(zero, p.y + 1), ImVec2(zero, p.y + height - 1), Col(kTextDim, 0.5f));
-    dl->AddRectFilled(ImVec2(p.x + width - clipW, p.y), ImVec2(p.x + width, p.y + height), m_clipped ? Col(kError) : Col(kPanel2), 2 * m_scale);
+    ImGui::PopFont();
+    ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + height));
+    ImGui::Dummy(ImVec2(width, 0));
 }
 
 void EditorUi::StartSearch(bool more)

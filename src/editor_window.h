@@ -20,7 +20,7 @@ class EditorWindow
 {
 public:
     /// Default and minimum size in logical pixels (multiplied by the GUI scale).
-    static constexpr uint32_t kDefaultWidth = 980;
+    static constexpr uint32_t kDefaultWidth = 1120;
     static constexpr uint32_t kDefaultHeight = 700;
     static constexpr uint32_t kMinWidth = 800;
     static constexpr uint32_t kMinHeight = 580;

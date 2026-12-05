@@ -47,23 +47,25 @@ private:
         Library,
     };
 
-    void DrawHeader();
     void DrawInstrument();
     void DrawModules(float height);
     void DrawKeyboard(const KeyMap* map, float height);
-    void DrawOutputStrip();
-    void DrawMeter(float width, float height);
+    void DrawOutputColumn();
+    void DrawVolumeFader(float width, float height);
     void DrawAbout();
     void DrawCloud();
     void DrawCategoryTree(const CloudSession::View& v, CloudSession* cloud);
     void DrawInstallStatus();
 
     /// A knob for a parameter; drag up/down (Shift: fine), wheel, double-click resets.
-    void Knob(clap_id param, const char* label, float diameter, bool enabled = true);
+    /// cellWidth: the width it takes (0 = KnobWidth(diameter)).
+    void Knob(clap_id param, const char* label, float diameter, bool enabled = true, float cellWidth = 0);
     float KnobWidth(float diameter) const;
     /// Buttons side by side for a choice parameter.
     void Switch(clap_id param, const char* const* labels, int count, float buttonWidth = 0);
     void StartSearch(bool more = false);
+    /// Updates the meter levels from the plugin's peaks (once a frame).
+    void UpdateMeter();
 
     PlayerPlugin& m_plugin;
     void* m_nativeWindow;

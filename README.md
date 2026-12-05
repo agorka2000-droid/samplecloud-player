@@ -38,7 +38,8 @@ Sound (Windows editor, every control a host parameter): an on-screen keyboard th
 keys sound, which have a sample of their own and which play a neighbour's sample retuned, velocity
 layers, keyswitches and the keys being played, and plays with the mouse; an amp envelope (the
 instrument's own, or your ADSR for every key and layer); a low, high or band pass filter; chorus,
-delay and reverb; pan, volume and a peak meter. Like the
+delay and reverb; an output column on every tab with pan, a volume fader and a stereo peak meter
+beside it. Like the
 [sample.cloud keyboard](https://sample.cloud/keyboard), the effects come after the synth.
 
 ## Build
