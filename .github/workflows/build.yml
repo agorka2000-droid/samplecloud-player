@@ -44,11 +44,11 @@ jobs:
         run: |
           clap=$(find build/plugins -name '*.clap' -type f | head -1)
           status=0
-          SCP_EDITOR_SCREENSHOT="$PWD/build/gui-frame.bmp" xvfb-run -a -s "-screen 0 1280x800x24"             ./build/scp_test_host "$clap" --out build/gui-render.wav --gui 4 --screenshot build/gui-window.bmp > gui.log 2>&1 || status=$?
+          SCP_EDITOR_SCREENSHOT="$PWD/build/gui-frame.bmp" xvfb-run -a -s "-screen 0 1280x800x24" \
+            ./build/scp_test_host "$clap" --out build/gui-render.wav --gui 4 --screenshot build/gui-window.bmp > gui.log 2>&1 || status=$?
           cat gui.log
           # One annotation with the GUI checks (annotations are readable without the full log).
-          summary=$(grep -E "gui|editor|timer|fd|x11|display|FAIL|PASSED|FAILED|rror" gui.log | head -40 | sed ':a;N;$!ba;s/
-/%0A/g')
+          summary=$(grep -E "gui|editor|timer|fd|x11|display|FAIL|PASSED|FAILED|rror" gui.log | head -40 | sed ':a;N;$!ba;s/\n/%0A/g')
           echo "::notice title=Linux editor (exit ${status})::${summary}"
           ls -l build/gui-*.bmp || true
           exit $status
