@@ -504,18 +504,22 @@ void EditorUi::Knob(clap_id param, const char* label, float diameter, bool enabl
     ImGui::PopID();
 }
 
-void EditorUi::Switch(clap_id param, const char* const* labels, int count, float buttonWidth)
+void EditorUi::Switch(clap_id param, const char* const* labels, int count, float buttonWidth, const char* tooltip)
 {
     ImGui::PushID(int(param) + 1000);
     const int current = int(m_plugin.ParamValue(param) + 0.5);
-    // centered on a regular frame line (module titles sit on one)
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (ImGui::GetFrameHeight() - (m_fontSmall->FontSize + 4 * m_scale)) * 0.5f);
+    // Centered on the regular frame line it shares with a module title. Each button is placed at an
+    // explicit position (SameLine would put the later ones back at the line's top), and the line is
+    // closed below at the title's height.
+    const ImVec2 start = ImGui::GetCursorPos();
+    const float lineH = ImGui::GetFrameHeight();
     ImGui::PushFont(m_fontSmall);
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2 * m_scale, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7 * m_scale, 2 * m_scale));
+    const float y = start.y + (lineH - ImGui::GetFrameHeight()) * 0.5f;
+    float x = start.x;
     for (int i = 0; i < count; ++i)
     {
-        if (i) ImGui::SameLine();
+        ImGui::SetCursorPos(ImVec2(x, y));
         ImGui::PushID(i);
         const bool on = i == current;
         if (on)
@@ -526,10 +530,14 @@ void EditorUi::Switch(clap_id param, const char* const* labels, int count, float
         }
         if (ImGui::Button(labels[i], ImVec2(buttonWidth, 0)) && !on) m_plugin.ChangeParamFromUi(param, i);
         if (on) ImGui::PopStyleColor(3);
+        if (tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", tooltip);
+        x += ImGui::GetItemRectSize().x + 2 * m_scale;
         ImGui::PopID();
     }
-    ImGui::PopStyleVar(2);
+    ImGui::SetCursorPos(ImVec2(start.x, start.y + lineH));
+    ImGui::PopStyleVar();
     ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0, 0)); // ends the line with the usual spacing below
     ImGui::PopID();
 }
 
@@ -599,9 +607,7 @@ void EditorUi::DrawModules(float height)
         static const char* const modes[] = {"Own", "Custom"};
         const float sw = ImGui::CalcTextSize("Custom").x * 0.85f + 14 * m_scale;
         ImGui::SameLine(ImGui::GetContentRegionMax().x - sw * 2 - 2 * m_scale);
-        Switch(kParamEnvMode, modes, 2, sw);
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
-            ImGui::SetTooltip("Own: the envelope the instrument was made with.\nCustom: yours, for every key and layer.");
+        Switch(kParamEnvMode, modes, 2, sw, "Own: the envelope the instrument was made with.\nCustom: yours, for every key and layer.");
         auto [p, size] = screen(graphH);
         // segment widths follow the knob positions, so every setting stays visible
         const float a = float(m_plugin.ParamValue(kParamAttack)), d = float(m_plugin.ParamValue(kParamDecay));

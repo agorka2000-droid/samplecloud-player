@@ -63,7 +63,7 @@ private:
     void Knob(clap_id param, const char* label, float diameter, bool enabled = true, float cellWidth = 0);
     float KnobWidth(float diameter) const;
     /// Buttons side by side for a choice parameter.
-    void Switch(clap_id param, const char* const* labels, int count, float buttonWidth = 0);
+    void Switch(clap_id param, const char* const* labels, int count, float buttonWidth = 0, const char* tooltip = nullptr);
     void StartSearch(bool more = false);
     /// Updates the meter levels from the plugin's peaks (once a frame).
     void UpdateMeter();
