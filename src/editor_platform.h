@@ -26,4 +26,7 @@ std::vector<std::filesystem::path> UIFontFiles();
 /// Opens a URL in the default browser.
 void OpenUrl(const char* url);
 
+/// Decodes an image file (JPEG, PNG) into 8-bit RGBA, rows top to bottom; false if it cannot.
+bool DecodeImage(const std::string& utf8Path, int& width, int& height, std::vector<unsigned char>& rgba);
+
 } // namespace scp::platform

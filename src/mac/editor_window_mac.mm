@@ -324,6 +324,12 @@ public:
                 m_fontsDirty = false;
                 RebuildFonts();
             }
+            else if (m_ui->TakeTextureDirty())
+            {
+                // the atlas got new pixels (a cover): upload it again
+                ImGui_ImplMetal_DestroyFontsTexture();
+                ImGui_ImplMetal_CreateFontsTexture(m_device);
+            }
 
             CAMetalLayer* layer = (CAMetalLayer*)m_view.layer;
             const NSSize size = m_view.bounds.size;

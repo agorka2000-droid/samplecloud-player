@@ -10,6 +10,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <wincodec.h>
 
 namespace fs = std::filesystem;
 
@@ -169,5 +170,38 @@ std::vector<fs::path> UIFontFiles()
 }
 
 void OpenUrl(const char* url) { ShellExecuteW(nullptr, L"open", Utf8ToWide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
+
+bool DecodeImage(const std::string& utf8Path, int& width, int& height, std::vector<unsigned char>& rgba)
+{
+    // Windows Imaging Component; COM may already be set up on this thread by the host
+    const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    bool ok = false;
+    {
+        IWICImagingFactory* factory = nullptr;
+        IWICBitmapDecoder* decoder = nullptr;
+        IWICBitmapFrameDecode* frame = nullptr;
+        IWICBitmapSource* converted = nullptr;
+        UINT w = 0, h = 0;
+        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
+            SUCCEEDED(factory->CreateDecoderFromFilename(Utf8ToWide(utf8Path).c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) &&
+            SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(WICConvertBitmapSource(GUID_WICPixelFormat32bppRGBA, frame, &converted)) &&
+            SUCCEEDED(converted->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 8192 && h <= 8192)
+        {
+            rgba.assign(size_t(w) * size_t(h) * 4, 0);
+            if (SUCCEEDED(converted->CopyPixels(nullptr, w * 4, UINT(rgba.size()), rgba.data())))
+            {
+                width = int(w);
+                height = int(h);
+                ok = true;
+            }
+        }
+        if (converted) converted->Release();
+        if (frame) frame->Release();
+        if (decoder) decoder->Release();
+        if (factory) factory->Release();
+    }
+    if (SUCCEEDED(init)) CoUninitialize();
+    return ok;
+}
 
 } // namespace scp::platform

@@ -140,6 +140,64 @@ std::filesystem::path AssetCachePath(const std::string& assetId)
         if (!std::isalnum(c) && c != '_' && c != '-') return {};
     return sc::LocalLibrary::DefaultRoot().parent_path() / "cache" / "assets" / (assetId + ".json");
 }
+
+bool SafeId(const std::string& id)
+{
+    if (id.empty() || id.size() > 64) return false;
+    for (unsigned char c : id)
+        if (!std::isalnum(c) && c != '_' && c != '-') return false;
+    return true;
+}
+
+std::string JsonString(const nlohmann::json& j, const char* key)
+{
+    const auto it = j.find(key);
+    return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+/// A program's cover as the server lists it: the JPEG variant at about 300 px.
+struct ArtRef
+{
+    std::string id, url;
+    int size = 0;
+    int64_t color = -1;
+};
+
+std::optional<ArtRef> ArtworkJpeg(const nlohmann::json& asset)
+{
+    const auto it = asset.find("artwork");
+    if (it == asset.end() || !it->is_object()) return std::nullopt;
+    const nlohmann::json& a = *it;
+    ArtRef r;
+    r.id = JsonString(a, "id");
+    const std::string tmpl = JsonString(a, "url_template");
+    if (!SafeId(r.id) || tmpl.empty()) return std::nullopt;
+    if (const auto f = a.find("formats"); f != a.end() && f->is_array())
+    {
+        bool jpeg = false;
+        for (const auto& x : *f) jpeg = jpeg || (x.is_string() && x.get<std::string>() == "jpeg");
+        if (!jpeg) return std::nullopt;
+    }
+    // the smallest size of at least 256 px, else the largest there is
+    if (const auto s = a.find("sizes"); s != a.end() && s->is_array())
+        for (const auto& x : *s)
+            if (x.is_number_integer())
+            {
+                const int v = x.get<int>();
+                if ((r.size < 256 && v > r.size) || (v >= 256 && v < r.size)) r.size = v;
+            }
+    if (r.size <= 0) return std::nullopt;
+    r.url = tmpl;
+    auto replace = [&](const std::string& what, const std::string& with) {
+        const size_t at = r.url.find(what);
+        if (at != std::string::npos) r.url.replace(at, what.size(), with);
+    };
+    replace("{size}", std::to_string(r.size));
+    replace("{format}", "jpeg");
+    const std::string color = JsonString(a, "dominant_color");
+    if (color.size() == 7 && color[0] == '#') r.color = std::strtoll(color.c_str() + 1, nullptr, 16);
+    return r;
+}
 } // namespace
 
 void CloudSession::LoadAssetInfo(const std::string& assetId)
@@ -150,6 +208,8 @@ void CloudSession::LoadAssetInfo(const std::string& assetId)
         m_view.infoAssetId = assetId;
         m_view.info.reset();
         m_view.infoLoading = !assetId.empty();
+        m_view.infoArtPath.clear();
+        m_view.infoArtColor = -1;
     }
     if (assetId.empty()) return;
     m_infoJobs.Post([this, assetId] {
@@ -161,6 +221,35 @@ void CloudSession::LoadAssetInfo(const std::string& assetId)
                 if (done) v.infoLoading = false;
             });
         };
+        // the cover goes to the cache once, next to the asset's data
+        auto fetchArt = [&](const nlohmann::json& raw) {
+            const auto art = ArtworkJpeg(raw);
+            if (!art || cache.empty()) return;
+            const std::filesystem::path file = cache.parent_path().parent_path() / "art" / (art->id + "-" + std::to_string(art->size) + ".jpg");
+            std::error_code ec;
+            if (!std::filesystem::exists(file, ec))
+            {
+                sc::HttpRequest req;
+                req.url = art->url;
+                req.timeoutSeconds = 20;
+                const auto resp = sc::MakeDefaultTransport()->Send(req);
+                if (!resp || !resp->IsSuccess() || resp->body.empty()) return;
+                std::filesystem::create_directories(file.parent_path(), ec);
+                const auto tmp = std::filesystem::path(file).concat(".tmp");
+                {
+                    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+                    out.write(resp->body.data(), std::streamsize(resp->body.size()));
+                    if (!out) return;
+                }
+                std::filesystem::rename(tmp, file, ec);
+                if (ec) return;
+            }
+            Update([&](View& v) {
+                if (v.infoAssetId != assetId) return;
+                v.infoArtPath = file.u8string();
+                v.infoArtColor = art->color;
+            });
+        };
         // the copy on disk first, so the display fills in at once and offline
         if (!cache.empty())
         {
@@ -168,11 +257,16 @@ void CloudSession::LoadAssetInfo(const std::string& assetId)
             std::stringstream ss;
             ss << in.rdbuf();
             const auto j = nlohmann::json::parse(ss.str(), nullptr, false);
-            if (j.is_object()) publish(sc::ParseAsset(j), false);
+            if (j.is_object())
+            {
+                publish(sc::ParseAsset(j), false);
+                fetchArt(j);
+            }
         }
         auto r = m_client->GetAsset(assetId);
         if (r)
         {
+            fetchArt(r->raw);
             if (!cache.empty())
             {
                 std::error_code ec;

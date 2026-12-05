@@ -41,6 +41,14 @@ public:
     void RunDeferredActions();
     /// A file dropped onto the window (UTF-8).
     void OnFileDropped(const std::string& utf8Path);
+    /// True once after the font atlas got new pixels (a cover): the window uploads its texture
+    /// again before the next frame.
+    bool TakeTextureDirty()
+    {
+        const bool dirty = m_textureDirty;
+        m_textureDirty = false;
+        return dirty;
+    }
 
 private:
     enum class Tab
@@ -86,6 +94,10 @@ private:
     void DrawSettings();
     void DrawDisk(const CloudSession::View& v, float bottomH);
     void ApplyThemeColors();
+    /// Writes the decoded cover into its place in the atlas (cropped square, scaled down).
+    void FillArt();
+    /// Takes the loaded program's cover when it arrives or changes.
+    void UpdateArt(const std::string& path, int64_t color);
     /// Where Browse > On disk looks: the downloads folder and the sample folders.
     static std::vector<std::string> DiskRoots();
     void DrawCloud();
@@ -116,6 +128,14 @@ private:
     ImFont* m_fontTitle = nullptr;
     ImFont* m_fontLabel = nullptr; ///< legends in capitals
     int m_logoRect = -1; ///< the logotype in the font atlas (custom rect), drawn tinted
+    int m_artRect = -1;  ///< room in the font atlas for the loaded program's cover
+    int m_artPx = 0;     ///< its side in pixels
+    std::string m_artPath;                 ///< the cover file last looked at
+    std::vector<unsigned char> m_artRgba;  ///< it decoded, empty if there is none
+    int m_artW = 0, m_artH = 0;
+    bool m_artShown = false;  ///< the atlas holds the cover of the loaded program
+    int64_t m_artColor = -1;  ///< its main color
+    bool m_textureDirty = false;
     float m_logoDensity = 1.0f; ///< its pixels per layout unit
     clap_id m_dragParam = CLAP_INVALID_ID; ///< knob or slider being dragged
     bool m_openAbout = false;

@@ -3,6 +3,7 @@
 #include "../editor_platform.h"
 
 #import <Cocoa/Cocoa.h>
+#import <ImageIO/ImageIO.h>
 
 #if !__has_feature(objc_arc)
 #error "editor_platform_mac.mm needs ARC (-fobjc-arc)"
@@ -99,6 +100,36 @@ void OpenUrl(const char* url)
         NSURL* u = s ? [NSURL URLWithString:s] : nil;
         if (u) [[NSWorkspace sharedWorkspace] openURL:u];
     }
+}
+
+bool DecodeImage(const std::string& utf8Path, int& width, int& height, std::vector<unsigned char>& rgba)
+{
+    // ImageIO decodes, Core Graphics draws it into an RGBA buffer
+    NSURL* url = [NSURL fileURLWithPath:ToNs(utf8Path)];
+    CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)url, nullptr);
+    if (!source) return false;
+    CGImageRef image = CGImageSourceCreateImageAtIndex(source, 0, nullptr);
+    CFRelease(source);
+    if (!image) return false;
+    const size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
+    bool ok = false;
+    if (w > 0 && h > 0 && w <= 8192 && h <= 8192)
+    {
+        rgba.assign(w * h * 4, 0);
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx = CGBitmapContextCreate(rgba.data(), w, h, 8, w * 4, space, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        CGColorSpaceRelease(space);
+        if (ctx)
+        {
+            CGContextDrawImage(ctx, CGRectMake(0, 0, CGFloat(w), CGFloat(h)), image);
+            CGContextRelease(ctx);
+            width = int(w);
+            height = int(h);
+            ok = true;
+        }
+    }
+    CGImageRelease(image);
+    return ok;
 }
 
 } // namespace scp::platform

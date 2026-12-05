@@ -138,6 +138,10 @@ public:
         std::string infoAssetId;
         std::optional<samplecloud::Asset> info;
         bool infoLoading = false;
+        /// Its cover (its own or its pack's) as a JPEG in the cache, once there; empty if it has none.
+        std::string infoArtPath;
+        /// The cover's main color (0xRRGGBB), -1 if unknown.
+        int64_t infoArtColor = -1;
     };
 
     /// requestMainThread: asks the host for a main-thread callback (clap_host::request_callback);
