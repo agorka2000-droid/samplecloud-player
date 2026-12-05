@@ -938,7 +938,12 @@ private:
                     ImGui_ImplOpenGL3_DestroyFontsTexture();
                     ImGui_ImplOpenGL3_CreateFontsTexture();
                 }
-                // After the merge with the cover-image work: if (m_ui->TakeTextureDirty()) recreate textures here.
+                else if (m_ui->TakeTextureDirty())
+                {
+                    // the atlas got new pixels (a cover): upload it again
+                    ImGui_ImplOpenGL3_DestroyFontsTexture();
+                    ImGui_ImplOpenGL3_CreateFontsTexture();
+                }
                 ImGuiIO& io = ImGui::GetIO();
                 io.DisplaySize = ImVec2(float(m_width), float(m_height));
                 io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);

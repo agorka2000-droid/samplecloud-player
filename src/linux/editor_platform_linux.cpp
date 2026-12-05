@@ -1,5 +1,6 @@
-// Linux OS services for the editor: xdg-open for URLs and folders, and the desktop's own file
-// dialogs through zenity / qarma (GTK, Qt) or kdialog (KDE), run as child processes.
+// Linux OS services for the editor: xdg-open for URLs and folders, the desktop's own file dialogs
+// through zenity / qarma (GTK, Qt) or kdialog (KDE), run as child processes, and stb_image for the
+// covers.
 
 #include "../editor_platform.h"
 
@@ -9,11 +10,29 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 
 #include <fcntl.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+// stb_image with internal linkage: nothing of it leaves this file (another plugin may have its own copy).
+#define STB_IMAGE_IMPLEMENTATION
+#define STB_IMAGE_STATIC
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#endif
+#include <stb_image.h>
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 extern char** environ;
 
@@ -231,6 +250,26 @@ std::vector<fs::path> UIFontFiles()
 void OpenUrl(const char* url)
 {
     if (url && *url) XdgOpen(url);
+}
+
+bool DecodeImage(const std::string& utf8Path, int& width, int& height, std::vector<unsigned char>& rgba)
+{
+    std::ifstream f(fs::u8path(utf8Path), std::ios::binary);
+    if (!f) return false;
+    const std::vector<unsigned char> data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (data.empty() || data.size() > (64u << 20)) return false;
+    int w = 0, h = 0, channels = 0;
+    unsigned char* pixels = stbi_load_from_memory(data.data(), int(data.size()), &w, &h, &channels, 4);
+    if (!pixels) return false;
+    const bool ok = w > 0 && h > 0 && w <= 8192 && h <= 8192;
+    if (ok)
+    {
+        rgba.assign(pixels, pixels + size_t(w) * size_t(h) * 4);
+        width = w;
+        height = h;
+    }
+    stbi_image_free(pixels);
+    return ok;
 }
 
 } // namespace scp::platform

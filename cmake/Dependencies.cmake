@@ -6,6 +6,7 @@
 #   Dear ImGui    ocornut/imgui (MIT), fetched at configure time; target scp_imgui with this OS' backends
 #   samplecloud   samplecloud-cpp (MIT), the sample.cloud API client, fetched at configure time; it
 #                 fetches nlohmann/json (MIT) and uses libcurl on macOS and Linux
+#   stb           nothings/stb (public domain / MIT), Linux only: stb_image decodes the covers
 #
 # Offline builds: FETCHCONTENT_SOURCE_DIR_CLAP-WRAPPER / FETCHCONTENT_SOURCE_DIR_IMGUI /
 # FETCHCONTENT_SOURCE_DIR_SAMPLECLOUD, CLAP_SDK_ROOT and
@@ -117,6 +118,12 @@ else()
         set(SCP_LINUX_EDITOR ON)
         target_sources(scp_imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
         target_link_libraries(scp_imgui PUBLIC ${CMAKE_DL_LIBS})
+        # stb_image (public domain / MIT): decodes the program covers (JPEG, PNG); Windows and macOS
+        # use the OS decoders.
+        FetchContent_Declare(stb
+            GIT_REPOSITORY https://github.com/nothings/stb.git
+            GIT_TAG 1da9ade1e66195252114f5da497f244704a6c58d)
+        FetchContent_MakeAvailable(stb)
     else()
         set(SCP_LINUX_EDITOR OFF)
         message(WARNING "SampleCloud Player: X11 or OpenGL (GLX) development files not found - building without the editor. "
