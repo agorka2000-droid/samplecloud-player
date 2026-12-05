@@ -251,9 +251,29 @@ void Gloss()
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
     const float r = ImGui::GetStyle().FrameRounding;
-    dl->AddRectFilled(a, ImVec2(b.x, (a.y + b.y) * 0.5f), White(ImGui::IsItemActive() ? 0.03f : 0.12f), r, ImDrawFlags_RoundCornersTop);
-    dl->AddRect(a, b, Black(0.45f), r, 0, 1.0f);
-    dl->AddLine(ImVec2(a.x + r, a.y + 1), ImVec2(b.x - r, a.y + 1), White(0.25f), 1.0f);
+    const bool down = ImGui::IsItemActive() && ImGui::IsItemHovered();
+    const float mid = (a.y + b.y) * 0.5f;
+    if (!down)
+    {
+        // raised: a shadow under it, light falling from above, lit top bevel, dark bottom edge
+        dl->PushClipRect(ImVec2(a.x - 4, b.y - 0.5f), ImVec2(b.x + 4, b.y + 4), true); // only below it: drawn after the button
+        dl->AddRectFilled(ImVec2(a.x + 1, a.y + 1.5f), ImVec2(b.x + 0.5f, b.y + 1.5f), Black(0.25f), r);
+        dl->AddRectFilled(ImVec2(a.x + 2, a.y + 2.5f), ImVec2(b.x + 1.0f, b.y + 2.5f), Black(0.10f), r);
+        dl->PopClipRect();
+        dl->AddRectFilled(a, ImVec2(b.x, mid), White(0.10f), r, ImDrawFlags_RoundCornersTop);
+        dl->AddRectFilledMultiColor(ImVec2(a.x + 1, mid), ImVec2(b.x - 1, b.y - r * 0.5f), Black(0.0f), Black(0.0f), Black(0.16f), Black(0.16f));
+        dl->AddRectFilled(ImVec2(a.x, b.y - r - 1), b, Black(0.16f), r, ImDrawFlags_RoundCornersBottom);
+        dl->AddLine(ImVec2(a.x + r, a.y + 1), ImVec2(b.x - r, a.y + 1), White(0.40f), 1.0f);
+        dl->AddLine(ImVec2(a.x + 1, a.y + r), ImVec2(a.x + 1, mid), White(0.12f), 1.0f);
+    }
+    else
+    {
+        // pressed in: shadow inside along the top, no gloss
+        dl->AddRectFilledMultiColor(ImVec2(a.x + 1, a.y + 1), ImVec2(b.x - 1, a.y + (b.y - a.y) * 0.4f), Black(0.30f), Black(0.30f), Black(0.0f),
+                                    Black(0.0f));
+        dl->AddLine(ImVec2(a.x + r, b.y - 1), ImVec2(b.x - r, b.y - 1), White(0.15f), 1.0f);
+    }
+    dl->AddRect(a, b, Black(0.50f), r, 0, 1.0f);
 }
 
 void FaderCap(ImDrawList* dl, ImVec2 a, ImVec2 b, bool hot, bool active, float scale)
@@ -302,10 +322,39 @@ void Felt(ImDrawList* dl, ImVec2 a, float width, float scale)
 {
     const Theme& t = Th();
     if (!t.skeuo || !t.felt) return;
-    const float h = 4 * scale;
-    dl->AddRectFilledMultiColor(ImVec2(a.x, a.y + h), ImVec2(a.x + width, a.y + h + 10 * scale), Black(0.45f), Black(0.45f), Black(0.0f), Black(0.0f));
-    dl->AddRectFilled(a, ImVec2(a.x + width, a.y + h), U32(t.felt));
-    dl->AddLine(ImVec2(a.x, a.y + h), ImVec2(a.x + width, a.y + h), U32(Shade(t.felt, -0.4f)), 1.0f);
+    const float x0 = a.x, x1 = a.x + width;
+    // the fallboard over the back of the keys: a rail in the panel's color with a lit top bevel and a
+    // darker front face
+    const float railH = 7 * scale, faceH = 2.5f * scale, feltH = 3 * scale;
+    const float yTop = a.y, yFace = a.y + railH - faceH, yFelt = a.y + railH, yEnd = yFelt + feltH;
+    const uint32_t rail = t.cheeks == 1 ? t.cheek : t.panelTop;
+    // shadow of the fallboard and the felt on the keys
+    dl->AddRectFilledMultiColor(ImVec2(x0, yEnd), ImVec2(x1, yEnd + 9 * scale), Black(0.42f), Black(0.42f), Black(0.0f), Black(0.0f));
+    Gradient(dl, ImVec2(x0, yTop), ImVec2(x1, yFace), U32(Shade(rail, 0.18f)), U32(Shade(rail, -0.08f)));
+    if (t.cheeks == 1)
+    {
+        // wood grain along the rail
+        for (int i = 0; i < 3; ++i)
+        {
+            const float y = yTop + (yFace - yTop) * (0.25f + 0.25f * float(i));
+            dl->AddLine(ImVec2(x0, y), ImVec2(x1, y), U32(Shade(rail, -0.25f), 0.35f), 1.0f);
+        }
+    }
+    else if (t.brushed)
+    {
+        for (float y = yTop + 1; y < yFace; y += std::max(1.0f, scale))
+            dl->AddLine(ImVec2(x0, y), ImVec2(x1, y), White(0.04f + 0.08f * Noise(uint32_t(y * 13))), 1.0f);
+    }
+    dl->AddLine(ImVec2(x0, yTop + 0.5f), ImVec2(x1, yTop + 0.5f), White(0.45f), 1.0f);              // lit top edge
+    dl->AddLine(ImVec2(x0, yTop + 1.5f), ImVec2(x1, yTop + 1.5f), White(0.15f), 1.0f);
+    Gradient(dl, ImVec2(x0, yFace), ImVec2(x1, yFelt), U32(Shade(rail, -0.30f)), U32(Shade(rail, -0.45f))); // front face
+    dl->AddLine(ImVec2(x0, yFace), ImVec2(x1, yFace), White(0.25f), 1.0f);                       // edge between top and face
+    // rounded ends
+    dl->AddRectFilledMultiColor(ImVec2(x0, yTop), ImVec2(x0 + 3 * scale, yFelt), White(0.18f), White(0.0f), White(0.0f), White(0.18f));
+    dl->AddRectFilledMultiColor(ImVec2(x1 - 3 * scale, yTop), ImVec2(x1, yFelt), Black(0.0f), Black(0.3f), Black(0.3f), Black(0.0f));
+    // the felt peeking out under it
+    Gradient(dl, ImVec2(x0, yFelt), ImVec2(x1, yEnd), U32(Shade(t.felt, -0.35f)), U32(t.felt));
+    dl->AddLine(ImVec2(x0, yEnd - 0.5f), ImVec2(x1, yEnd - 0.5f), U32(Shade(t.felt, 0.15f), 0.8f), 1.0f);
 }
 
 } // namespace scp::skin
