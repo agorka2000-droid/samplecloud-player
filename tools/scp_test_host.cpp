@@ -742,11 +742,19 @@ int main(int argcRaw, char** argvRaw)
     Check(std::fabs(vol - pinfo.min_value) < 1e-9, "Volume parameter follows the automation event");
 
     using namespace scp; // parameter ids
-    // More passes: one note (A4, 0 .. 0.4 s) with parameter changes sent before it.
-    auto renderNote = [&](const std::vector<std::pair<clap_id, double>>& changes, double seconds) {
+    // More passes: one note (A4, 0 .. 0.4 s) with parameter changes sent before it; `also` keys go
+    // down after it, and up at the times given (0.4 s if none).
+    struct Extra
+    {
+        int16_t key;
+        double off;
+    };
+    auto renderNote = [&](const std::vector<std::pair<clap_id, double>>& changes, double seconds, double velocity = 0.8,
+                          const std::vector<Extra>& also = {}) {
         const SizeInt len = SizeInt(seconds * kSampleRate);
         StereoBuffer buf(len);
         bool sent = false, off = false;
+        std::vector<bool> extraOff(also.size(), false);
         for (SizeInt pos = 0; pos < len; pos += kBlock)
         {
             const uint32_t n = uint32_t(std::min<SizeInt>(kBlock, len - pos));
@@ -758,10 +766,23 @@ int main(int argcRaw, char** argvRaw)
                 events.Add(&choke.header);
                 for (const auto& [id, value] : changes) pvs.push_back(MakeParam(id, value));
                 for (const auto& pv : pvs) events.Add(&pv.header);
-                const clap_event_note on = MakeNote(CLAP_EVENT_NOTE_ON, 0, 69, 0.8);
+                const clap_event_note on = MakeNote(CLAP_EVENT_NOTE_ON, 0, 69, velocity);
                 events.Add(&on.header);
+                for (const Extra& e : also)
+                {
+                    const clap_event_note more = MakeNote(CLAP_EVENT_NOTE_ON, 0, e.key, velocity);
+                    events.Add(&more.header);
+                }
                 sent = true;
             }
+            for (size_t i = 0; i < also.size(); ++i)
+                if (!extraOff[i] && SizeInt((also[i].off > 0 ? also[i].off : 0.4) * kSampleRate) < pos + n)
+                {
+                    const SizeInt t = SizeInt((also[i].off > 0 ? also[i].off : 0.4) * kSampleRate);
+                    const clap_event_note up = MakeNote(CLAP_EVENT_NOTE_OFF, uint32_t(t - pos), also[i].key, 0.0);
+                    events.Add(&up.header);
+                    extraOff[i] = true;
+                }
             if (!off && SizeInt(0.4 * kSampleRate) < pos + n)
             {
                 const clap_event_note note = MakeNote(CLAP_EVENT_NOTE_OFF, uint32_t(SizeInt(0.4 * kSampleRate) - pos), 69, 0.0);
@@ -822,6 +843,25 @@ int main(int argcRaw, char** argvRaw)
     const float dryPeak = Measure(dryNote, at(0.05), at(1.5)).peak, wetPeak = Measure(wetNote, at(0.05), at(1.5)).peak;
     std::printf("reverb alone, size 1: peak %.3f, dry %.3f (x%.2f)\n", wetPeak, dryPeak, dryPeak > 0 ? wetPeak / dryPeak : 0.0f);
     Check(dryPeak > 0.005f && wetPeak < dryPeak * 2.0f, "the reverb alone stays near the dry level");
+
+    // The velocity curve: a soft hit (0.3) comes out louder on the soft curve, quieter on the hard one.
+    const auto noteRms = [&](const StereoBuffer& b) { return Measure(b, at(0.05), at(0.38)).rms; };
+    const double softLinear = noteRms(renderNote({{kParamReverbMix, 0}, {kParamVelCurve, 0}}, 0.5, 0.3));
+    const double softSoft = noteRms(renderNote({{kParamVelCurve, -1}}, 0.5, 0.3));
+    const double softHard = noteRms(renderNote({{kParamVelCurve, 1}}, 0.5, 0.3));
+    std::printf("velocity 0.3: rms linear %.4f, soft curve %.4f, hard curve %.4f\n", softLinear, softSoft, softHard);
+    Check(softSoft > softLinear * 1.3 && softHard < softLinear * 0.7, "the velocity curve lifts or lowers soft hits");
+
+    // Mono: a chord plays one note; letting go of the last key brings back the one still held.
+    const double one = noteRms(renderNote({{kParamVelCurve, 0}, {kParamPlayMode, 0}}, 0.5));
+    const double polyChord = noteRms(renderNote({}, 0.5, 0.8, {{73, 0}, {76, 0}}));
+    const double monoChord = noteRms(renderNote({{kParamPlayMode, 1}}, 0.5, 0.8, {{73, 0}, {76, 0}}));
+    const StereoBuffer back = renderNote({}, 0.6, 0.8, {{76, 0.15}});
+    const double backRms = Measure(back, at(0.25), at(0.38)).rms;
+    std::printf("one note rms %.4f, chord poly %.4f, mono %.4f, after letting go of the top key %.4f\n", one, polyChord, monoChord, backRms);
+    Check(polyChord > one * 1.3 && monoChord < one * 1.15, "mono plays one note of a chord");
+    Check(backRms > one * 0.3, "mono brings back the key still held");
+    renderNote({{kParamPlayMode, 0}}, 0.1);
 
     plugin->stop_processing(plugin);
     plugin->deactivate(plugin);

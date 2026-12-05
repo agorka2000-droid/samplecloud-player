@@ -1080,10 +1080,10 @@ void EditorUi::DrawModules(float height)
     const ImGuiStyle& st = ImGui::GetStyle();
     const float total = ImGui::GetContentRegionAvail().x;
     const float gap = 20 * m_scale; // a groove runs down the middle of it
-    const float weights[5] = {1.5f, 1.2f, 1.15f, 1.15f, 1.15f};
+    const float weights[6] = {0.95f, 1.45f, 1.1f, 1.05f, 1.05f, 1.05f};
     float sum = 0;
     for (float w : weights) sum += w;
-    const float unit = (total - gap * 4) / sum;
+    const float unit = (total - gap * 5) / sum;
 
     const float knobD = std::clamp(height * 0.24f, 32.0f * m_scale, 50.0f * m_scale);
     const float heroD = std::min(knobD * 1.3f, 64.0f * m_scale);
@@ -1091,7 +1091,8 @@ void EditorUi::DrawModules(float height)
     const float graphH = std::max(28.0f * m_scale, height - headH - KnobHeight(heroD) - st.ItemSpacing.y - 4 * m_scale);
     ImDrawList* parentDl = ImGui::GetWindowDrawList();
 
-    // a section: an LED that switches it on and off, a legend, then its screen and knobs
+    // a section: an LED that switches it on and off, a legend, then its screen and knobs (with no
+    // power tip, no LED and no legend: the section draws its own header)
     bool first = true;
     auto begin = [&](const char* id, const char* title, float weight, bool lit, const char* powerTip) -> bool {
         if (!first) ImGui::SameLine(0, gap);
@@ -1100,6 +1101,7 @@ void EditorUi::DrawModules(float height)
         first = false;
         ImGui::BeginChild(id, ImVec2(unit * weight, height), ImGuiChildFlags_None,
                           ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        if (!powerTip) return false;
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const float h = ImGui::GetFrameHeight();
@@ -1162,9 +1164,39 @@ void EditorUi::DrawModules(float height)
         if (!Th().skeuo) ImGui::GetWindowDrawList()->AddRect(s.first, ImVec2(s.first.x + s.second.x, s.first.y + s.second.y), Col(Th().border), 3 * m_scale);
     };
 
+    // playing: poly or mono, and how hard a key has to be hit
+    begin("##play", nullptr, weights[0], true, nullptr);
+    {
+        static const char* const modes[] = {"Poly", "Mono"};
+        const float sw = std::floor((ImGui::GetContentRegionAvail().x - 2 * m_scale) / 2); // buttons sit 2 px apart
+        Switch(kParamPlayMode, modes, 2, sw,
+               "Poly: every key sounds.\nMono: one note at a time; letting go of it brings back the key still held.");
+        const auto scr = screen();
+        const auto [p, size] = scr;
+        // velocity in (x) to velocity out (y), with the straight line for reference
+        const double curve = m_plugin.ParamValue(kParamVelCurve);
+        const float pad = 5 * m_scale;
+        const float x0 = p.x + pad, w = size.x - pad * 2, yt = p.y + pad, h = size.y - pad * 2, yb = yt + h;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddLine(ImVec2(x0, yb), ImVec2(x0 + w, yt), Col(Th().screenText, 0.25f), 1.0f);
+        constexpr int kPoints = 48;
+        ImVec2 pts[kPoints];
+        for (int i = 0; i < kPoints; ++i)
+        {
+            const float t = float(i) / (kPoints - 1);
+            pts[i] = ImVec2(x0 + t * w, yb - h * CurveVelocity(t, curve));
+        }
+        FillUnder(dl, pts, kPoints, yb, Col(Th().screenLine, 0.3f), Col(Th().screenLine, 0.02f));
+        GlowLine(dl, pts, kPoints, Th().screenLine, 1.0f, 1.8f * m_scale);
+        Caps(dl, m_fontLabel, ImVec2(x0 + 2 * m_scale, yt + 1 * m_scale), "VEL", Col(Th().screenText, 0.8f), Tracking());
+        glass(scr);
+        knobRow({{kParamVelCurve, "Velocity", false}}, true, std::fabs(curve) >= 0.005);
+    }
+    ImGui::EndChild();
+
     // amp envelope
     const bool custom = m_plugin.ParamValue(kParamEnvMode) >= 0.5;
-    if (begin("##env", "Amp envelope", weights[0], custom, custom ? "Use the instrument's own envelope" : "Use your envelope for every key and layer"))
+    if (begin("##env", "Amp envelope", weights[1], custom, custom ? "Use the instrument's own envelope" : "Use your envelope for every key and layer"))
         m_plugin.ChangeParamFromUi(kParamEnvMode, custom ? 0.0 : 1.0);
     {
         static const char* const modes[] = {"Own", "Custom"};
@@ -1208,7 +1240,7 @@ void EditorUi::DrawModules(float height)
     // filter
     const int ftype = int(m_plugin.ParamValue(kParamFilterType) + 0.5);
     const bool filterOn = ftype != kFilterOff;
-    if (begin("##filter", "Filter", weights[1], filterOn, filterOn ? "Turn the filter off" : "Turn the filter on"))
+    if (begin("##filter", "Filter", weights[2], filterOn, filterOn ? "Turn the filter off" : "Turn the filter on"))
     {
         if (filterOn) m_lastFilterType = ftype;
         m_plugin.ChangeParamFromUi(kParamFilterType, filterOn ? double(kFilterOff) : double(m_lastFilterType));
@@ -1273,7 +1305,7 @@ void EditorUi::DrawModules(float height)
         const Fx& f = fx[i];
         const float mix = float(m_plugin.ParamValue(f.mix));
         const bool on = mix > 0.0005f;
-        if (begin(f.id, f.title, weights[2 + i], on, on ? "Turn it off (the mix goes to 0)" : "Turn it on (the mix comes back)"))
+        if (begin(f.id, f.title, weights[3 + i], on, on ? "Turn it off (the mix goes to 0)" : "Turn it on (the mix comes back)"))
         {
             if (on) m_lastMix[i] = mix;
             m_plugin.ChangeParamFromUi(f.mix, on ? 0.0 : (m_lastMix[i] > 0.0005f ? double(m_lastMix[i]) : 0.3));

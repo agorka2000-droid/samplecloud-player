@@ -34,6 +34,8 @@ enum ParamId : clap_id
     kParamReverbSize,
     kParamReverbTone,
     kParamReverbMix,
+    kParamVelCurve, ///< added later: ids are stable, so new parameters go at the end
+    kParamPlayMode,
     kParamCount
 };
 
@@ -45,6 +47,7 @@ enum class Unit : uint8_t
     Seconds,  ///< position, exponential lo..hi
     Hertz,    ///< position, exponential lo..hi
     Percent,  ///< position shown as 0..100 %
+    Curve,    ///< -1 soft .. 0 linear .. +1 hard
 };
 
 struct ParamSpec
@@ -64,6 +67,10 @@ constexpr double kVolumeMaxDb = 12.0;
 
 enum EnvMode : int { kEnvOwn = 0, kEnvCustom = 1 };
 enum FilterType : int { kFilterOff = 0, kFilterLowpass, kFilterHighpass, kFilterBandpass };
+enum PlayMode : int { kPlayPoly = 0, kPlayMono = 1 };
+
+/// A note's velocity (0..1] through the velocity curve (kParamVelCurve's value).
+float CurveVelocity(float velocity, double curve);
 
 const ParamSpec& Param(clap_id id);  ///< id must be < kParamCount
 const ParamSpec* FindParam(const std::string& key);

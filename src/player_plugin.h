@@ -76,6 +76,11 @@ private:
     void HandleMidi(uint32_t time, const uint8_t data[3]);
     void FlushUiEvents(const clap_output_events* out);
     void DrainUiNotes();
+    /// Every note goes through these (audio thread): the velocity curve, mono mode.
+    void NoteOn(int time, int key, float velocity);
+    void NoteOff(int time, int key, float velocity);
+    /// Forgets the keys mono mode holds (all notes off).
+    void ResetMono();
     void SetKeyDown(int key, bool down);
     void ApplyEnvelope();
     FxSettings CurrentFx() const;
@@ -120,6 +125,17 @@ private:
     std::atomic<float> m_peak[2] = {{0.0f}, {0.0f}};
     std::atomic<bool> m_offline{false};
     bool m_freewheeling = false;     ///< audio thread
+    // mono mode (audio thread): the keys held, oldest first, with their velocities; the one sounding
+    struct HeldKey
+    {
+        int key;
+        float velocity;
+    };
+    static constexpr int kMaxHeld = 16;
+    std::array<HeldKey, kMaxHeld> m_held{};
+    int m_heldCount = 0;
+    int m_monoKey = -1;
+    bool m_monoWas = false;
     bool m_active = false;
 
     // UI -> audio/host parameter events (single producer: main thread, single consumer: audio
