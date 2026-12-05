@@ -43,6 +43,7 @@ private:
     {
         Instrument,
         Cloud,
+        Settings, ///< opened with the gear
     };
     enum class CloudMode
     {
@@ -94,9 +95,9 @@ private:
     ImFont* m_fontRegular = nullptr;
     ImFont* m_fontSmall = nullptr;
     ImFont* m_fontTitle = nullptr;
+    int m_logoRect = -1; ///< the logotype in the font atlas (custom rect), drawn tinted
     clap_id m_dragParam = CLAP_INVALID_ID; ///< knob or slider being dragged
     bool m_openAbout = false;
-    bool m_openSettings = false;
     FolderPick m_folderPick = FolderPick::None;
     std::string m_openFolder; ///< shown in the file manager after the frame
     const void* m_appliedTheme = nullptr; ///< the theme the style colors are from

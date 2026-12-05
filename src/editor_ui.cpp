@@ -3,6 +3,7 @@
 #include "cloud_session.h"
 #include "editor_platform.h"
 #include "key_map.h"
+#include "logo_mask.h"
 #include "params.h"
 #include "player_plugin.h"
 #include "plugin_info.h"
@@ -130,7 +131,7 @@ EditorUi::EditorUi(PlayerPlugin& plugin, void* nativeWindow) : m_plugin(plugin),
             m_tab = Tab::Cloud;
             m_cloudMode = CloudMode::Disk;
         }
-        if (std::strcmp(tab, "settings") == 0) m_openSettings = true;
+        if (std::strcmp(tab, "settings") == 0) m_tab = Tab::Settings;
     }
     if (const char* theme = std::getenv("SCP_EDITOR_THEME")) UseTheme(theme);
 }
@@ -160,6 +161,37 @@ void EditorUi::SetupFontsAndStyle(float scale)
     m_fontSmall = addFont(0, 13.5f);
     m_fontTitle = addFont(1, 19.0f);
     io.FontDefault = m_fontRegular;
+
+    // The logotype goes into the font atlas, white with the mask as alpha, so it is drawn with
+    // AddImage in any color and needs nothing from the platform's renderer. It is scaled to its size
+    // on screen here (an area average), not by the texture sampler.
+    {
+        const int h = std::max(8, int(std::lround(24.0f * scale)));
+        const int w = std::max(8, int(std::lround(float(kLogoWidth) * float(h) / float(kLogoHeight))));
+        m_logoRect = io.Fonts->AddCustomRectRegular(w, h);
+        io.Fonts->Build();
+        unsigned char* pixels = nullptr;
+        int texW = 0, texH = 0;
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &texW, &texH);
+        if (const ImFontAtlasCustomRect* r = io.Fonts->GetCustomRectByIndex(m_logoRect); r && r->IsPacked() && pixels)
+        {
+            const float sx = float(kLogoWidth) / float(w), sy = float(kLogoHeight) / float(h);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x)
+                {
+                    const int x0 = int(float(x) * sx), x1 = std::max(x0 + 1, int(float(x + 1) * sx));
+                    const int y0 = int(float(y) * sy), y1 = std::max(y0 + 1, int(float(y + 1) * sy));
+                    int sum = 0, n = 0;
+                    for (int yy = y0; yy < std::min(y1, kLogoHeight); ++yy)
+                        for (int xx = x0; xx < std::min(x1, kLogoWidth); ++xx, ++n) sum += kLogoMask[size_t(yy) * kLogoWidth + size_t(xx)];
+                    unsigned char* px = pixels + (size_t(r->Y + y) * size_t(texW) + size_t(r->X + x)) * 4;
+                    px[0] = px[1] = px[2] = 255;
+                    px[3] = static_cast<unsigned char>(n ? sum / n : 0);
+                }
+        }
+        else
+            m_logoRect = -1;
+    }
 
     ImGuiStyle& st = ImGui::GetStyle();
     st = ImGuiStyle();
@@ -317,13 +349,15 @@ void EditorUi::Frame()
     else
     {
         ImGui::BeginChild("##page", ImVec2(-(columnW + sp.x), 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
-        DrawCloud();
+        if (m_tab == Tab::Settings)
+            DrawSettings();
+        else
+            DrawCloud();
         ImGui::EndChild();
         ImGui::SameLine();
         DrawOutputColumn(0);
     }
     DrawAbout();
-    DrawSettings();
     ImGui::End();
 
     // Actions collected while the cloud state was locked.
@@ -346,8 +380,21 @@ void EditorUi::DrawHeader()
         dl->AddText(ImVec2(p.x, y0 + (h - ts.y) * 0.5f), ImGui::GetColorU32(ColV(rgb)), text);
         ImGui::PopFont();
     };
-    centeredText(m_fontTitle, Th().text, SCP_NAME);
-    ImGui::SameLine(0, 6 * m_scale);
+    // the logotype, printed on the panel in the theme's accent (the name in text if it is missing)
+    if (const ImFontAtlasCustomRect* logo = m_logoRect >= 0 ? ImGui::GetIO().Fonts->GetCustomRectByIndex(m_logoRect) : nullptr)
+    {
+        ImVec2 uv0, uv1;
+        ImGui::GetIO().Fonts->CalcCustomRectUV(logo, &uv0, &uv1);
+        const ImVec2 size(float(logo->Width), float(logo->Height));
+        const ImVec2 lp = ImGui::GetCursorScreenPos();
+        ImGui::Dummy(ImVec2(size.x, h));
+        const ImVec2 a(lp.x, std::round(y0 + (h - size.y) * 0.5f));
+        dl->AddImage(ImGui::GetIO().Fonts->TexID, a, ImVec2(a.x + size.x, a.y + size.y), uv0, uv1, Col(Th().accent));
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s %s", SCP_NAME, SCP_VERSION);
+    }
+    else
+        centeredText(m_fontTitle, Th().text, SCP_NAME);
+    ImGui::SameLine(0, 8 * m_scale);
     centeredText(m_fontSmall, Th().textDim, "v" SCP_VERSION);
     ImGui::SameLine(0, 28 * m_scale);
 
@@ -373,15 +420,19 @@ void EditorUi::DrawHeader()
     page("Instrument", Tab::Instrument);
     page("Browse", Tab::Cloud);
 
-    // a gear for the settings, then About: quiet buttons that open dialogs
+    // a gear for the settings page (underlined like the pages while open), then About
     ImGui::SameLine(RightAlignedX("About") - h - 4 * m_scale);
     {
         const ImVec2 gp = ImGui::GetCursorScreenPos();
         ImGui::InvisibleButton("##settings", ImVec2(h, h));
-        if (ImGui::IsItemClicked()) m_openSettings = true;
+        const bool on = m_tab == Tab::Settings;
+        if (ImGui::IsItemClicked()) m_tab = on ? Tab::Instrument : Tab::Settings;
         const bool hot = ImGui::IsItemHovered();
-        if (hot) ImGui::SetTooltip("Settings: theme, downloads folder, folders with instruments");
-        const ImU32 col = Col(hot ? Th().text : Th().textDim);
+        if (hot) ImGui::SetTooltip(on ? "Close the settings" : "Settings: theme, downloads folder, folders with instruments");
+        const ImU32 col = Col(on || hot ? Th().text : Th().textDim);
+        if (on)
+            dl->AddRectFilled(ImVec2(gp.x, y0 + h + 2 * m_scale), ImVec2(gp.x + h, y0 + h + 4 * m_scale), ImGui::GetColorU32(ColV(Th().accent)),
+                              1 * m_scale);
         const ImVec2 c(gp.x + h * 0.5f, y0 + h * 0.5f);
         const float r = h * 0.3f;
         for (int i = 0; i < 8; ++i) // teeth
@@ -2079,7 +2130,7 @@ void EditorUi::DrawDisk(const CloudSession::View& /*v*/, float bottomH)
                             m_scan.Roots().size() == 1 ? "" : "s",
                             filter.empty() ? "" : (", " + std::to_string(shown.size()) + " match").c_str());
     ImGui::SameLine();
-    if (SmallButton("Folders...")) m_openSettings = true;
+    if (SmallButton("Folders...")) m_tab = Tab::Settings;
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("Choose the folders searched for instruments");
 
     const ImGuiStyle& st = ImGui::GetStyle();
@@ -2132,16 +2183,6 @@ void EditorUi::DrawDisk(const CloudSession::View& /*v*/, float bottomH)
 
 void EditorUi::DrawSettings()
 {
-    if (m_openSettings)
-    {
-        ImGui::OpenPopup("Settings");
-        m_openSettings = false;
-    }
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(std::min(vp->WorkSize.x * 0.86f, 860.0f * m_scale), vp->WorkSize.y * 0.86f), ImGuiCond_Appearing);
-    if (!ImGui::BeginPopupModal("Settings", nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
-
     Settings settings = GetSettings();
     bool changed = false;
     const ImGuiStyle& st = ImGui::GetStyle();
@@ -2159,8 +2200,14 @@ void EditorUi::DrawSettings()
         ImGui::PopFont();
     };
 
-    const float closeH = ImGui::GetFrameHeightWithSpacing() + st.ItemSpacing.y;
-    ImGui::BeginChild("##settingsBody", ImVec2(0, -closeH), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    // a page: the settings in a panel, where the settings file is kept under it
+    ImGui::PushFont(m_fontSmall);
+    const float footH = ImGui::GetTextLineHeight() + st.ItemSpacing.y;
+    ImGui::PopFont();
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16 * m_scale, 8 * m_scale));
+    ImGui::BeginChild("##settingsBody", ImVec2(0, -footH), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleVar();
+    skin::PanelBackground(st.ChildRounding, m_scale);
 
     // --- theme: a card per theme with its colors; a click applies it ---
     heading("Theme");
@@ -2298,13 +2345,9 @@ void EditorUi::DrawSettings()
         if (foldersChanged && m_scan.Started()) m_scan.Start(DiskRoots());
     }
 
-    if (Button("Close##settings") || (ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive())) ImGui::CloseCurrentPopup();
-    ImGui::SameLine();
-    ImGui::AlignTextToFramePadding();
     ImGui::PushFont(m_fontSmall);
     ImGui::TextDisabled("For every project and instance; kept in %s", SettingsFilePath().c_str());
     ImGui::PopFont();
-    ImGui::EndPopup();
 }
 
 void EditorUi::DrawAbout()
