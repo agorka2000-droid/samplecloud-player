@@ -40,7 +40,14 @@ string(TIMESTAMP SCP_YEAR "%Y")
 
 configure_file(src/plugin_info.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/plugin_info.h @ONLY)
 file(READ ${SCP_SFIZZ_DIR}/LICENSE SFIZZ_LICENSE_TEXT)
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/OFL.txt SCP_FONT_LICENSE_TEXT)
 configure_file(src/third_party_notices.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/third_party_notices.h @ONLY)
+include(cmake/EmbedFiles.cmake)
+set(SCP_FONT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts)
+scp_embed_files(${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp
+    FontRegular ${SCP_FONT_DIR}/IBMPlexSansCondensed-Regular.ttf
+    FontMedium ${SCP_FONT_DIR}/IBMPlexSansCondensed-Medium.ttf
+    FontSemiBold ${SCP_FONT_DIR}/IBMPlexSansCondensed-SemiBold.ttf)
 
 function(scp_set_warnings target)
     if(MSVC)
@@ -56,6 +63,8 @@ set(SCP_SOURCES
     src/editor_platform.h
     src/editor_ui.cpp
     src/editor_ui.h
+    src/embedded_files.h
+    ${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp
     src/editor_window.h
     src/fx_chain.cpp
     src/fx_chain.h
@@ -97,7 +106,7 @@ else()
     # Planned: src/linux/editor_window_x11.cpp (X11 child + OpenGL3),
     # src/linux/editor_platform_linux.cpp (xdg-desktop-portal / zenity, xdg-open).
     message(STATUS "SampleCloud Player: no editor on this platform yet - building without a GUI")
-    list(REMOVE_ITEM SCP_SOURCES src/editor_ui.cpp src/skin.cpp)
+    list(REMOVE_ITEM SCP_SOURCES src/editor_ui.cpp src/skin.cpp ${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp)
     list(APPEND SCP_SOURCES src/editor_window_none.cpp)
 endif()
 

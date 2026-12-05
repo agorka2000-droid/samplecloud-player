@@ -28,6 +28,7 @@ binary releases must carry their license texts.
 | Faust RBJ filters | `external/sfizz/src/sfizz/dsp/filters/rbj_filters.dsp` | LGPL with the FAUST exception (the generated C++ that is compiled is free of it) |
 | Freeverb (algorithm and tuning, by Jezar at Dreampoint), written anew for the reverb | `src/fx_chain.cpp` | public domain |
 | [clap-wrapper](https://github.com/free-audio/clap-wrapper) | fetched by CMake | MIT |
+| [IBM Plex Sans Condensed](https://github.com/IBM/plex) (from [google/fonts](https://github.com/google/fonts/tree/main/ofl/ibmplexsanscondensed)), built into the editor | `resources/fonts` | SIL Open Font License 1.1 (`resources/fonts/OFL.txt`) |
 | [CLAP SDK](https://github.com/free-audio/clap) | fetched by clap-wrapper | MIT |
 | [VST 3 SDK](https://github.com/steinbergmedia/vst3sdk) 3.8 | fetched by clap-wrapper | MIT |
 | [Dear ImGui](https://github.com/ocornut/imgui) | fetched by CMake | MIT |

@@ -27,6 +27,7 @@ public:
     bool Started() const { return m_started; }
     bool Scanning() const { return m_scanning; }
     std::vector<Item> Items() const;
+    size_t Count() const;
     const std::vector<std::string>& Roots() const { return m_roots; }
 
     /// Upper bound on files looked at per scan, so a whole drive cannot stall it.

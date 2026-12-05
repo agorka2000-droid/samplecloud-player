@@ -67,6 +67,12 @@ void LocalScan::Start(std::vector<std::string> roots)
     });
 }
 
+size_t LocalScan::Count() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_items.size();
+}
+
 std::vector<LocalScan::Item> LocalScan::Items() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);

@@ -9,6 +9,8 @@
 #include <clap/clap.h>
 
 #include <functional>
+#include <map>
+#include <optional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -61,16 +63,25 @@ private:
     };
 
     void DrawHeader();
-    void DrawInstrument();
-    float InstrumentBarHeight() const;
-    /// The instrument's display: name, credits with links, numbers; a and b in screen space.
-    void DrawInstrumentDisplay(const SfzEngine::Info& info, const std::string& assetId, ImVec2 a, ImVec2 b);
+    /// The instrument page's panel: the program strip over the sound shaping sections.
+    void DrawInstrument(float height);
+    float ProgramStripHeight() const;
+    /// The program's tile, display and buttons.
+    void DrawProgramStrip(const SfzEngine::Info& info, const std::string& assetId);
+    /// The instrument's display: arrows, name, credits with links, numbers; a and b in screen space.
+    void DrawInstrumentDisplay(const SfzEngine::Info& info, const std::string& assetId, const std::optional<samplecloud::Asset>& asset, ImVec2 a,
+                               ImVec2 b);
+    /// Loads the instrument dir places after (1) or before (-1) the loaded one on disk.
+    void StepProgram(int dir);
+    /// Loads an .sfz from disk, with the sample.cloud program it was loaded as before, if any.
+    void LoadProgram(const std::string& path);
     /// Text that opens url when clicked (after the frame); returns its width.
     float Link(ImDrawList* dl, ImVec2 pos, const std::string& text, const std::string& url, uint32_t rgb, const char* id);
     void DrawModules(float height);
     void DrawKeyboard(const KeyMap* map, float height);
-    void DrawOutputColumn(float height);
-    void DrawVolumeFader(float width, float height);
+    /// The volume fader with the level meter, across w at p (screen space), h high.
+    void DrawMasterFader(ImVec2 p, float w, float h);
+    void DrawVolumeValue(ImVec2 p, float w, float h);
     void DrawAbout();
     void DrawSettings();
     void DrawDisk(const CloudSession::View& v, float bottomH);
@@ -82,11 +93,17 @@ private:
     void DrawInstallStatus();
 
     /// A knob for a parameter; drag up/down (Shift: fine), wheel, double-click resets.
-    /// cellWidth: the width it takes (0 = KnobWidth(diameter)).
-    void Knob(clap_id param, const char* label, float diameter, bool enabled = true, float cellWidth = 0);
+    /// cellWidth: the width it takes (0 = KnobWidth(diameter)); lit: its section changes the sound
+    /// (the arc in the accent, grey otherwise); mini: the dial alone, no legend or value under it.
+    void Knob(clap_id param, const char* label, float diameter, bool enabled = true, float cellWidth = 0, bool lit = true, bool mini = false);
     float KnobWidth(float diameter) const;
-    /// Buttons side by side for a choice parameter.
-    void Switch(clap_id param, const char* const* labels, int count, float buttonWidth = 0, const char* tooltip = nullptr);
+    /// Height of a knob with its legend and value.
+    float KnobHeight(float diameter) const;
+    /// Buttons side by side for a choice parameter; labels[i] sets the value first + i.
+    void Switch(clap_id param, const char* const* labels, int count, float buttonWidth = 0, const char* tooltip = nullptr, int first = 0);
+    float SwitchWidth(const char* const* labels, int count, float buttonWidth);
+    /// Letter spacing of the legends in capitals.
+    float Tracking() const;
     void StartSearch(bool more = false);
     /// Updates the meter levels from the plugin's peaks (once a frame).
     void UpdateMeter();
@@ -97,6 +114,7 @@ private:
     ImFont* m_fontRegular = nullptr;
     ImFont* m_fontSmall = nullptr;
     ImFont* m_fontTitle = nullptr;
+    ImFont* m_fontLabel = nullptr; ///< legends in capitals
     int m_logoRect = -1; ///< the logotype in the font atlas (custom rect), drawn tinted
     float m_logoDensity = 1.0f; ///< its pixels per layout unit
     clap_id m_dragParam = CLAP_INVALID_ID; ///< knob or slider being dragged
@@ -109,6 +127,9 @@ private:
     std::string m_settingsError;
     bool m_pickRequested = false;
     std::string m_openUrl; ///< opened in the browser after the frame
+    std::map<std::string, std::string> m_assetOfPath; ///< sample.cloud program ids of files loaded as one (key: PathKey)
+    int m_lastFilterType = 1;     ///< the filter's type before its LED turned it off (low-pass at first)
+    float m_lastMix[3] = {0, 0, 0}; ///< chorus, delay, reverb mix before their LEDs turned them off
 
     Tab m_tab = Tab::Instrument;
     CloudMode m_cloudMode = CloudMode::Catalog;

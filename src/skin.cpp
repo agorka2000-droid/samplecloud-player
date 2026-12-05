@@ -278,26 +278,27 @@ void Gloss()
 
 void FaderCap(ImDrawList* dl, ImVec2 a, ImVec2 b, bool hot, bool active, float scale)
 {
+    // the cap of a fader that moves sideways: a grip line across it, along the travel's normal
     const Theme& t = Th();
-    const float cy = (a.y + b.y) * 0.5f;
+    const float cx = (a.x + b.x) * 0.5f;
     if (!t.skeuo)
     {
-        dl->AddRectFilled(a, b, U32(hot || active ? t.capHover : t.capFace), 3 * scale);
-        dl->AddRect(a, b, U32(t.border), 3 * scale);
-        dl->AddLine(ImVec2(a.x + 3 * scale, cy), ImVec2(b.x - 3 * scale, cy), U32(active ? t.accent : t.knobPointer), 2 * scale);
+        dl->AddRectFilled(a, b, U32(hot || active ? t.capHover : t.capFace), 2 * scale);
+        dl->AddRect(a, b, U32(t.border), 2 * scale);
+        dl->AddLine(ImVec2(cx, a.y + 3 * scale), ImVec2(cx, b.y - 3 * scale), U32(active ? t.accent : t.knobPointer), 2 * scale);
         return;
     }
     // a molded cap: shadow, light-to-dark body, ridges, a lit center line
-    const ImVec2 ea(a.x - 1 * scale, a.y - 3 * scale), eb(b.x + 1 * scale, b.y + 3 * scale);
-    dl->AddRectFilled(ImVec2(ea.x + 1 * scale, ea.y + 3 * scale), ImVec2(eb.x + 1 * scale, eb.y + 3 * scale), Black(0.45f), 3 * scale);
+    dl->AddRectFilled(ImVec2(a.x + 1 * scale, a.y + 2 * scale), ImVec2(b.x + 1 * scale, b.y + 2 * scale), Black(0.45f), 2 * scale);
     const uint32_t face = hot || active ? t.capHover : t.capFace;
-    dl->AddRectFilled(ea, eb, U32(Shade(face, -0.2f)), 3 * scale);
-    Gradient(dl, ImVec2(ea.x + 1, ea.y + 1), ImVec2(eb.x - 1, cy), U32(Shade(face, 0.25f)), U32(face));
-    Gradient(dl, ImVec2(ea.x + 1, cy), ImVec2(eb.x - 1, eb.y - 1), U32(Shade(face, -0.1f)), U32(Shade(face, -0.3f)));
-    for (float dy : {-4.0f, 4.0f})
-        dl->AddLine(ImVec2(ea.x + 3 * scale, cy + dy * scale), ImVec2(eb.x - 3 * scale, cy + dy * scale), Black(0.35f), 1.0f);
-    dl->AddLine(ImVec2(ea.x + 2 * scale, cy), ImVec2(eb.x - 2 * scale, cy), active ? U32(t.accent) : White(0.85f), 2 * scale);
-    dl->AddRect(ea, eb, Black(0.6f), 3 * scale, 0, 1.0f);
+    const float cy = (a.y + b.y) * 0.5f;
+    dl->AddRectFilled(a, b, U32(Shade(face, -0.2f)), 2 * scale);
+    Gradient(dl, ImVec2(a.x + 1, a.y + 1), ImVec2(b.x - 1, cy), U32(Shade(face, 0.25f)), U32(face));
+    Gradient(dl, ImVec2(a.x + 1, cy), ImVec2(b.x - 1, b.y - 1), U32(Shade(face, -0.1f)), U32(Shade(face, -0.3f)));
+    for (float dx : {-2.5f, 2.5f})
+        dl->AddLine(ImVec2(cx + dx * scale, a.y + 3 * scale), ImVec2(cx + dx * scale, b.y - 3 * scale), Black(0.35f), 1.0f);
+    dl->AddLine(ImVec2(cx, a.y + 2 * scale), ImVec2(cx, b.y - 2 * scale), active ? U32(t.accent) : White(0.85f), 1.5f * scale);
+    dl->AddRect(a, b, Black(0.6f), 2 * scale, 0, 1.0f);
 }
 
 void KeyDepth(ImDrawList* dl, ImVec2 a, ImVec2 b, uint32_t fill, bool black, float rounding, float scale)
