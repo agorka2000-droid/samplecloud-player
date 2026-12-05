@@ -40,9 +40,11 @@ use), and its numbers: regions, sample files with their size on disk and formats
 velocity layers, round robins. Its arrows step through the .sfz files on disk, and a click on the
 name lists them.
 
-Sound (every control a host parameter): an amp envelope (the instrument's own, or your ADSR for
-every key and layer); a low, high or band pass filter; chorus, delay and reverb. Each section has a
-lamp that turns it on and off. Under the panel, an on-screen keyboard with a strip over it that
+Sound (every control a host parameter): poly or mono (one note at a time; letting go of it brings
+back the key still held) and a velocity curve, soft to lift gentle playing or hard to need a firmer
+touch; an amp envelope (the instrument's own, or your ADSR for every key and layer); a low, high or
+band pass filter; chorus, delay and reverb. Each of these sections has a lamp that turns it on and
+off. Under the panel, an on-screen keyboard with a strip over it that
 shows which keys sound, which have a sample of their own and which play a neighbour's sample
 retuned, and keyswitches; it plays with the mouse, and its tooltips tell about each key (velocity
 layers, round robins, samples). The header holds the output: pan, a volume fader and a stereo peak
