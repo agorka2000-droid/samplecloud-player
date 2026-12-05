@@ -40,13 +40,18 @@ std::string SerializeState(const PluginState& s)
     out += std::to_string(kVersion);
     out += "\npath=";
     out += s.sfzPath;
-    out += "\nvolume=";
-    out += FormatDouble(s.volumeDb);
     out += '\n';
     if (!s.assetId.empty())
     {
         out += "asset=";
         out += s.assetId;
+        out += '\n';
+    }
+    for (const auto& [key, value] : s.params)
+    {
+        out += key;
+        out += '=';
+        out += FormatDouble(value);
         out += '\n';
     }
     return out;
@@ -69,10 +74,10 @@ bool ParseState(const std::string& text, PluginState& out)
         const std::string value = line.substr(eq + 1);
         if (key == "path")
             s.sfzPath = value;
-        else if (key == "volume")
-            s.volumeDb = ParseDouble(value);
         else if (key == "asset")
             s.assetId = value;
+        else if (!value.empty())
+            s.params.emplace_back(key, ParseDouble(value));
     }
     out = std::move(s);
     return true;

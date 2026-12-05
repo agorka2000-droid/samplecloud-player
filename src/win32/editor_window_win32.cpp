@@ -19,8 +19,11 @@
 #include <d3d11.h>
 #include <shellapi.h>
 
+#include <cstdlib>
 #include <cwchar>
+#include <fstream>
 #include <string>
+#include <vector>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandlerEx(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, ImGuiIO& io);
 
@@ -265,10 +268,71 @@ private:
             m_context->OMSetRenderTargets(1, &m_rtv, nullptr);
             m_context->ClearRenderTargetView(m_rtv, clear);
             ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+            MaybeSaveScreenshot();
             m_swapChain->Present(0, 0); // no vsync wait: never block the host's UI thread
             m_ui->RunDeferredActions();
         }
         m_inFrame = false;
+    }
+
+    /// Development aid: SCP_EDITOR_SCREENSHOT=file.bmp saves a frame from the back buffer (the 90th,
+    /// or SCP_EDITOR_SCREENSHOT_FRAME), which works where a screen capture does not (locked screen).
+    void MaybeSaveScreenshot()
+    {
+        const wchar_t* at = _wgetenv(L"SCP_EDITOR_SCREENSHOT_FRAME");
+        if (++m_frames != (at && *at ? _wtoi(at) : 90)) return;
+        const wchar_t* path = _wgetenv(L"SCP_EDITOR_SCREENSHOT");
+        if (!path || !*path) return;
+        ID3D11Texture2D* back = nullptr;
+        m_swapChain->GetBuffer(0, IID_PPV_ARGS(&back));
+        if (!back) return;
+        D3D11_TEXTURE2D_DESC desc{};
+        back->GetDesc(&desc);
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        desc.MiscFlags = 0;
+        ID3D11Texture2D* staging = nullptr;
+        if (SUCCEEDED(m_device->CreateTexture2D(&desc, nullptr, &staging)))
+        {
+            m_context->CopyResource(staging, back);
+            D3D11_MAPPED_SUBRESOURCE map{};
+            if (SUCCEEDED(m_context->Map(staging, 0, D3D11_MAP_READ, 0, &map)))
+            {
+                const int w = int(desc.Width), h = int(desc.Height);
+                const int stride = (w * 3 + 3) & ~3;
+                std::vector<char> pixels(size_t(stride) * size_t(h));
+                for (int y = 0; y < h; ++y) // RGBA top-down -> BGR bottom-up
+                {
+                    const auto* src = static_cast<const unsigned char*>(map.pData) + size_t(y) * map.RowPitch;
+                    char* dst = pixels.data() + size_t(h - 1 - y) * size_t(stride);
+                    for (int x = 0; x < w; ++x)
+                    {
+                        dst[x * 3 + 0] = char(src[x * 4 + 2]);
+                        dst[x * 3 + 1] = char(src[x * 4 + 1]);
+                        dst[x * 3 + 2] = char(src[x * 4 + 0]);
+                    }
+                }
+                m_context->Unmap(staging, 0);
+                BITMAPINFOHEADER bi{};
+                bi.biSize = sizeof(bi);
+                bi.biWidth = w;
+                bi.biHeight = h;
+                bi.biPlanes = 1;
+                bi.biBitCount = 24;
+                bi.biCompression = BI_RGB;
+                BITMAPFILEHEADER fh{};
+                fh.bfType = 0x4D42;
+                fh.bfOffBits = sizeof(fh) + sizeof(bi);
+                fh.bfSize = DWORD(fh.bfOffBits + pixels.size());
+                std::ofstream f(path, std::ios::binary);
+                f.write(reinterpret_cast<const char*>(&fh), sizeof(fh));
+                f.write(reinterpret_cast<const char*>(&bi), sizeof(bi));
+                f.write(pixels.data(), std::streamsize(pixels.size()));
+            }
+            staging->Release();
+        }
+        back->Release();
     }
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -326,6 +390,7 @@ private:
     float m_scale;
     bool m_fontsDirty = false;
     bool m_inFrame = false;
+    int m_frames = 0;
     bool m_classRegistered = false;
 
     HWND m_hwnd = nullptr;

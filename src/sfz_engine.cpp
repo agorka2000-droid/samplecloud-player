@@ -123,7 +123,10 @@ void SfzEngine::DoLoad(const std::string& path)
             info.unknownOpcodes = m_synth.getUnknownOpcodes();
             for (const auto& kl : m_synth.getKeyLabels()) info.keyLabels.emplace_back(int(kl.first), kl.second);
             if (ok && info.regions > 0)
+            {
                 info.status = Status::Ready;
+                info.keyMap = std::make_shared<KeyMap>(BuildKeyMap(m_synth.getRegionSummaries(), info.keyLabels));
+            }
             else
             {
                 info.status = Status::Failed;

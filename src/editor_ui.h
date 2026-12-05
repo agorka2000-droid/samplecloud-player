@@ -2,16 +2,23 @@
 // EditorUi: the Dear ImGui content of the plugin window, shared by all platforms.
 // The platform EditorWindow owns the ImGui context and makes it current before calling in.
 
+#include "cloud_session.h"
+
+#include <clap/clap.h>
+
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 struct ImFont;
+struct ImVec2;
 
 namespace scp
 {
 
 class PlayerPlugin;
+struct KeyMap;
 
 class EditorUi
 {
@@ -42,10 +49,21 @@ private:
 
     void DrawHeader();
     void DrawInstrument();
-    void DrawVolume();
+    void DrawModules(float height);
+    void DrawKeyboard(const KeyMap* map, float height);
+    void DrawOutputStrip();
+    void DrawMeter(float width, float height);
     void DrawAbout();
     void DrawCloud();
+    void DrawCategoryTree(const CloudSession::View& v, CloudSession* cloud);
     void DrawInstallStatus();
+
+    /// A knob for a parameter; drag up/down (Shift: fine), wheel, double-click resets.
+    void Knob(clap_id param, const char* label, float diameter, bool enabled = true);
+    float KnobWidth(float diameter) const;
+    /// Buttons side by side for a choice parameter.
+    void Switch(clap_id param, const char* const* labels, int count, float buttonWidth = 0);
+    void StartSearch(bool more = false);
 
     PlayerPlugin& m_plugin;
     void* m_nativeWindow;
@@ -53,7 +71,7 @@ private:
     ImFont* m_fontRegular = nullptr;
     ImFont* m_fontSmall = nullptr;
     ImFont* m_fontTitle = nullptr;
-    bool m_volumeActive = false;
+    clap_id m_dragParam = CLAP_INVALID_ID; ///< knob or slider being dragged
     bool m_openAbout = false;
     bool m_pickRequested = false;
 
@@ -61,6 +79,15 @@ private:
     bool m_selectTab = false; ///< select m_tab in the tab bar on the next frame
     CloudMode m_cloudMode = CloudMode::Catalog;
     char m_search[256] = {};
+    CloudSession::SearchFilters m_filters; ///< what the next search asks for
+
+    // keyboard: the key the mouse plays
+    int m_mouseKey = -1;
+    // meter, in dB
+    float m_meterDb[2] = {-90.0f, -90.0f};
+    float m_holdDb[2] = {-90.0f, -90.0f};
+    double m_holdTime[2] = {0, 0};
+    bool m_clipped = false;
     bool m_initialSearch = false;
     std::string m_openedVerificationUrl;
     /// UI actions collected while the cloud view is locked, run after it is released.

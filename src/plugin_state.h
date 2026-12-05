@@ -3,12 +3,15 @@
 //
 //   SampleCloudPlayer 1
 //   path=C:\Samples\Piano\piano.sfz
-//   volume=-3.5
 //   asset=ast_01...          (sample.cloud asset the program came from; absent for local files)
+//   volume=-3.5              (parameters by their ParamSpec key: volume, pan, env_attack, ...)
+//   reverb_mix=0.180000
 //
 // Unknown keys are ignored so newer versions can add fields.
 
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace scp
 {
@@ -16,8 +19,9 @@ namespace scp
 struct PluginState
 {
     std::string sfzPath; ///< UTF-8
-    double volumeDb = 0.0;
     std::string assetId; ///< sample.cloud asset id, empty for local files
+    /// Every other key with a number: the parameters, by key.
+    std::vector<std::pair<std::string, double>> params;
 };
 
 std::string SerializeState(const PluginState& s);

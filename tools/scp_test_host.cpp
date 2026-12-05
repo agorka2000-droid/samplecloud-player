@@ -11,6 +11,8 @@
 // Exit code 0 = all checks passed.
 
 #define _USE_MATH_DEFINES // M_PI on MSVC
+#include "params.h"
+
 #include <clap/clap.h>
 
 #include <algorithm>
@@ -449,10 +451,23 @@ int main(int argcRaw, char** argvRaw)
     if (!state || !params || !render) return 1;
 
     clap_param_info pinfo{};
-    Check(params->count(plugin) == 1 && params->get_info(plugin, 0, &pinfo), "Volume parameter info");
+    const uint32_t nParams = params->count(plugin);
+    Check(nParams >= 19 && params->get_info(plugin, 0, &pinfo) && std::strcmp(pinfo.name, "Volume") == 0, "Volume is the first parameter");
     char text[64] = {};
     params->value_to_text(plugin, pinfo.id, -6.0, text, sizeof(text));
     std::printf("param %u '%s' [%g..%g] default %g, -6 -> '%s'\n", pinfo.id, pinfo.name, pinfo.min_value, pinfo.max_value, pinfo.default_value, text);
+    for (uint32_t i = 1; i < nParams; ++i)
+    {
+        clap_param_info info{};
+        if (!params->get_info(plugin, i, &info)) continue;
+        char t[64] = {};
+        params->value_to_text(plugin, info.id, info.default_value, t, sizeof(t));
+        double back = -1;
+        const bool parsed = params->text_to_value(plugin, info.id, t, &back);
+        std::printf("param %u '%s' (%s) default '%s'\n", info.id, info.name, info.module, t);
+        // the text shown for a value reads back as (nearly) the same value
+        Check(parsed && std::fabs(back - info.default_value) <= 0.01 * (info.max_value - info.min_value), "parameter text round trip");
+    }
 
     // Load the instrument the way a saved project does.
     render->set(plugin, CLAP_RENDER_OFFLINE);
@@ -540,9 +555,85 @@ int main(int argcRaw, char** argvRaw)
     Check(state->save(plugin, &saved.out), "state.save");
     Check(saved.data.find(sfzPath.u8string()) != std::string::npos, "saved state contains the SFZ path");
     Check(saved.data.find("asset=ast_test_round_trip") != std::string::npos, "saved state keeps the sample.cloud asset id");
+    Check(saved.data.find("\nreverb_mix=") != std::string::npos && saved.data.find("\nenv_attack=") != std::string::npos,
+          "saved state has the effect and envelope parameters");
     double vol = 0;
     params->get_value(plugin, pinfo.id, &vol);
     Check(std::fabs(vol - pinfo.min_value) < 1e-9, "Volume parameter follows the automation event");
+
+    using namespace scp; // parameter ids
+    // More passes: one note (A4, 0 .. 0.4 s) with parameter changes sent before it.
+    auto renderNote = [&](const std::vector<std::pair<clap_id, double>>& changes, double seconds) {
+        const SizeInt len = SizeInt(seconds * kSampleRate);
+        StereoBuffer buf(len);
+        bool sent = false, off = false;
+        for (SizeInt pos = 0; pos < len; pos += kBlock)
+        {
+            const uint32_t n = uint32_t(std::min<SizeInt>(kBlock, len - pos));
+            events.Clear();
+            std::vector<clap_event_param_value> pvs;
+            if (!sent)
+            {
+                const clap_event_note choke = MakeNote(CLAP_EVENT_NOTE_CHOKE, 0, -1, 0.0); // the A4 left held above
+                events.Add(&choke.header);
+                for (const auto& [id, value] : changes) pvs.push_back(MakeParam(id, value));
+                for (const auto& pv : pvs) events.Add(&pv.header);
+                const clap_event_note on = MakeNote(CLAP_EVENT_NOTE_ON, 0, 69, 0.8);
+                events.Add(&on.header);
+                sent = true;
+            }
+            if (!off && SizeInt(0.4 * kSampleRate) < pos + n)
+            {
+                const clap_event_note note = MakeNote(CLAP_EVENT_NOTE_OFF, uint32_t(SizeInt(0.4 * kSampleRate) - pos), 69, 0.0);
+                events.Add(&note.header);
+                off = true;
+            }
+            clap_process pr{};
+            pr.steady_time = pos;
+            pr.frames_count = n;
+            pr.audio_outputs = &outBuf;
+            pr.audio_outputs_count = 1;
+            pr.in_events = &events.in;
+            pr.out_events = &kOutEvents;
+            plugin->process(plugin, &pr);
+            std::memcpy(buf.left.data() + pos, l.data(), n * sizeof(float));
+            std::memcpy(buf.right.data() + pos, r.data(), n * sizeof(float));
+        }
+        return buf;
+    };
+    auto finite = [](const StereoBuffer& b) {
+        for (size_t i = 0; i < b.left.size(); ++i)
+            if (!std::isfinite(b.left[i]) || !std::isfinite(b.right[i])) return false;
+        return true;
+    };
+    auto at = [](double t) { return SizeInt(t * kSampleRate); };
+
+    // The custom envelope replaces the instrument's: no sustain, a 5 ms decay -> silent while held.
+    const StereoBuffer env = renderNote({{kParamVolume, 0.0}, {kParamEnvMode, 1}, {kParamAttack, 0.0}, {kParamDecay, 0.0}, {kParamSustain, 0.0}}, 0.6);
+    const Stats envHeld = Measure(env, at(0.15), at(0.38));
+    std::printf("custom envelope, sustain 0: held note peak %.6f\n", envHeld.peak);
+    Check(envHeld.peak < 1e-3f, "a custom envelope with no sustain silences a held note");
+
+    // Effects: filter, chorus, delay and reverb on, panned hard left. The instrument's own release
+    // (0.25 s) is over by 1.2 s; what sounds then is the delay and the reverb.
+    const StereoBuffer fx = renderNote({{kParamEnvMode, 0},
+                                        {kParamFilterType, 1},
+                                        {kParamCutoff, 0.6},
+                                        {kParamResonance, 0.5},
+                                        {kParamChorusMix, 0.5},
+                                        {kParamDelayMix, 0.4},
+                                        {kParamReverbMix, 0.5},
+                                        {kParamPan, -1.0}},
+                                       2.5);
+    const Stats fxNote = Measure(fx, at(0.05), at(0.4));
+    const Stats fxTail = Measure(fx, at(1.2), at(2.5));
+    float rightPeak = 0;
+    for (size_t i = size_t(at(0.05)); i < fx.right.size(); ++i) rightPeak = std::max(rightPeak, std::fabs(fx.right[i])); // after the pan's ramp
+    std::printf("effects: note rms %.4f peak %.3f, tail rms %.5f, right channel peak %.6f\n", fxNote.rms, fxNote.peak, fxTail.rms, rightPeak);
+    Check(finite(env) && finite(fx), "effects output is finite");
+    Check(fxNote.rms > 0.005 && fxNote.peak < 4.0f, "effects: the note sounds, no blow-up");
+    Check(fxTail.rms > 1e-4, "delay and reverb ring on after the note");
+    Check(rightPeak < 1e-6f, "pan hard left silences the right channel");
 
     plugin->stop_processing(plugin);
     plugin->deactivate(plugin);

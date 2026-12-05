@@ -55,6 +55,12 @@ set(SCP_SOURCES
     src/editor_ui.cpp
     src/editor_ui.h
     src/editor_window.h
+    src/fx_chain.cpp
+    src/fx_chain.h
+    src/key_map.cpp
+    src/key_map.h
+    src/params.cpp
+    src/params.h
     src/player_plugin.cpp
     src/player_plugin.h
     src/plugin_entry.cpp
@@ -128,6 +134,7 @@ if(SCP_BUILD_TESTS)
     enable_testing()
     add_executable(scp_test_host tools/scp_test_host.cpp)
     target_link_libraries(scp_test_host PRIVATE clap)
+    target_include_directories(scp_test_host PRIVATE src) # params.h: the parameter ids
     if(WIN32)
         target_link_libraries(scp_test_host PRIVATE shell32)
     else()

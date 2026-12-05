@@ -30,11 +30,13 @@ Done:
   progress with cancel, then the program loads.
 - **Projects.** The saved state keeps the asset id next to the path; when the file is missing the
   Instrument tab offers to download it again.
+- **Filters.** The instrument category tree with counts (`GET /v1/taxonomy` and `include=facets`,
+  counted without the open category, like the web keyboard), character and genre.
 
 Next:
 
 1. **Previews.** Play `preview_mp3_url` through the plugin's output before downloading.
-2. **Filters.** Instrument, genre and mood filters, sort, the pack page.
+2. **More filters.** Mood, sort, the pack page.
 3. **Cancel on close.** Network calls other than downloads cannot be cancelled yet, so closing the
    plugin while a search is in flight waits for it (bounded by the request timeout); pass a cancel
    flag through the library's calls.
@@ -42,9 +44,26 @@ Next:
    programs, and the plugin always asks for that.
 5. **Editor tests.** Drive the cloud tab against a fake transport in `scp_test_host`.
 
+## Milestone 3 — playing and shaping (Windows editor done)
+
+Every control is a CLAP parameter (automatable, saved by key in the state, so older projects load
+with the defaults):
+
+- **Keyboard** from `Sfizz::getRegionSummaries()` (fork addition): keys that sound, keys with a
+  sample of their own (`pitch_keycenter`, or mapped alone like a drum kit) versus a neighbour's
+  sample retuned, velocity layers as bars, round robins and sample names in the tooltip,
+  keyswitches, keys held from the host or the mouse.
+- **Amp envelope:** the instrument's own, or one ADSR for every region
+  (`Sfizz::setAmpEnvelopeOverride()`, fork addition, applied before each note-on).
+- **After the synth** (`FxChain`): 2-pole TPT filter (low, high, band pass), chorus, delay with
+  darker repeats, Freeverb reverb, balance pan, volume with a per-block ramp, peak meter. An effect
+  is off (and its tail cleared) while its mix is 0; every effect starts dry.
+
+Next: tempo-synced delay, a limiter, velocity curve, the active keyswitch on the keyboard.
+
 ## Later
 
 - macOS editor (NSView + Metal) and signed, notarized builds; Linux editor (X11 + OpenGL).
 - Standalone app via clap-wrapper; its URL-scheme support could open sample.cloud links.
 - Installers that carry the third-party license texts.
-- On-screen keyboard, polyphony, oversampling and sample-quality settings, Dear ImGui 1.92+.
+- Polyphony, oversampling and sample-quality settings, Dear ImGui 1.92+.

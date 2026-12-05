@@ -2,6 +2,8 @@
 
 #include "cloud_session.h"
 #include "editor_platform.h"
+#include "key_map.h"
+#include "params.h"
 #include "player_plugin.h"
 #include "plugin_info.h"
 #include "third_party_notices.h"
@@ -14,6 +16,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <initializer_list>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -227,7 +233,7 @@ void EditorUi::Frame()
         ImGui::EndTabBar();
     }
     ImGui::Separator();
-    DrawVolume();
+    DrawOutputStrip();
     DrawAbout();
     ImGui::End();
 
@@ -257,6 +263,7 @@ void EditorUi::DrawInstrument()
     const SfzEngine::Info info = m_plugin.Engine().GetInfo();
     const std::string assetId = m_plugin.AssetId();
 
+    // --- what is loaded: one line of buttons, one panel ---
     if (ImGui::Button("Open SFZ...")) m_pickRequested = true; // the modal dialog runs outside the frame
     if (!info.path.empty())
     {
@@ -286,25 +293,25 @@ void EditorUi::DrawInstrument()
         ImGui::TextUnformatted(FileNameOf(info.path).c_str());
         ImGui::PopFont();
         ImGui::PushFont(m_fontSmall);
-        if (!assetId.empty())
-        {
-            ImGui::TextColored(ColV(kAccent), "From sample.cloud");
-            ImGui::SameLine();
-            if (ImGui::SmallButton("View on sample.cloud")) platform::OpenUrl(CloudSession::AssetPageUrl(assetId).c_str());
-        }
-        ImGui::PushStyleColor(ImGuiCol_Text, ColV(kTextDim));
-        ImGui::TextWrapped("%s", info.path.c_str());
-        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
         switch (info.status)
         {
         case SfzEngine::Status::Loading: ImGui::TextColored(ColV(kWarn), "Loading..."); break;
         case SfzEngine::Status::Ready:
-            ImGui::TextColored(ColV(kOk), "%d regions, %d groups, %d masters, %zu samples preloaded", info.regions, info.groups, info.masters,
-                               info.preloadedSamples);
+            ImGui::TextColored(ColV(kOk), "%d regions, %d groups, %zu samples", info.regions, info.groups, info.preloadedSamples);
             break;
         case SfzEngine::Status::Failed: ImGui::TextColored(ColV(kError), "Failed: %s", info.error.c_str()); break;
         case SfzEngine::Status::Empty: break;
         }
+        if (!assetId.empty())
+        {
+            ImGui::SameLine(RightAlignedX("View on sample.cloud") + ImGui::GetStyle().FramePadding.x);
+            if (ImGui::SmallButton("View on sample.cloud")) platform::OpenUrl(CloudSession::AssetPageUrl(assetId).c_str());
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, ColV(kTextDim));
+        ImGui::TextWrapped("%s%s", assetId.empty() ? "" : "From sample.cloud: ", info.path.c_str());
+        ImGui::PopStyleColor();
         if (info.status == SfzEngine::Status::Failed && !assetId.empty())
         {
             // A project from another machine: the program is not in this library yet.
@@ -331,6 +338,693 @@ void EditorUi::DrawInstrument()
     }
     ImGui::EndChild();
     if (m_plugin.CloudIfStarted()) DrawInstallStatus();
+
+    // --- sound shaping, then the keyboard below, filling the rest ---
+    const float avail = ImGui::GetContentRegionAvail().y;
+    const float modulesH = std::clamp(avail * 0.52f, 150.0f * m_scale, 210.0f * m_scale);
+    DrawModules(modulesH);
+    const KeyMap* map = info.status == SfzEngine::Status::Ready ? info.keyMap.get() : nullptr;
+    DrawKeyboard(map, ImGui::GetContentRegionAvail().y);
+}
+
+// ---- knobs and switches -------------------------------------------------------------------------
+
+namespace
+{
+/// Knob position 0..1 of a parameter value.
+float ToPos(clap_id id, double value)
+{
+    const ParamSpec& p = Param(id);
+    return float(std::clamp((value - p.min) / (p.max - p.min), 0.0, 1.0));
+}
+double FromPos(clap_id id, float pos)
+{
+    const ParamSpec& p = Param(id);
+    return p.min + double(std::clamp(pos, 0.0f, 1.0f)) * (p.max - p.min);
+}
+ImU32 Col(uint32_t rgb, float a = 1.0f) { return ImGui::GetColorU32(ColV(rgb, a)); }
+} // namespace
+
+float EditorUi::KnobWidth(float diameter) const
+{
+    // room for the value text under the dial ("12.5 kHz" in the small font)
+    return std::max(diameter, m_fontSmall->FontSize * 4.2f);
+}
+
+void EditorUi::Knob(clap_id param, const char* label, float diameter, bool enabled)
+{
+    ImGui::PushID(int(param));
+    ImGui::BeginGroup();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float smallH = m_fontSmall->FontSize;
+    const float cellW = KnobWidth(diameter);
+    const ImVec2 size(cellW, diameter + smallH * 2 + 6 * m_scale);
+
+    ImGui::BeginDisabled(!enabled);
+    ImGui::InvisibleButton("##knob", size);
+    const bool hovered = ImGui::IsItemHovered();
+    const bool active = ImGui::IsItemActive();
+    const double value = m_plugin.ParamValue(param);
+    float pos = ToPos(param, value);
+    if (ImGui::IsItemActivated())
+    {
+        m_dragParam = param;
+        m_plugin.BeginGesture(param);
+    }
+    if (active && ImGui::GetIO().MouseDelta.y != 0.0f)
+    {
+        const float speed = (ImGui::GetIO().KeyShift ? 1500.0f : 200.0f) * m_scale;
+        pos = std::clamp(pos - ImGui::GetIO().MouseDelta.y / speed, 0.0f, 1.0f);
+        m_plugin.SetParamFromUi(param, FromPos(param, pos));
+    }
+    if (ImGui::IsItemDeactivated() && m_dragParam == param)
+    {
+        m_dragParam = CLAP_INVALID_ID;
+        m_plugin.EndGesture(param);
+    }
+    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) m_plugin.ChangeParamFromUi(param, Param(param).def);
+    if (hovered && !active && ImGui::GetIO().MouseWheel != 0.0f)
+        m_plugin.ChangeParamFromUi(param, FromPos(param, pos + ImGui::GetIO().MouseWheel * (ImGui::GetIO().KeyShift ? 0.005f : 0.03f)));
+    if (hovered && !active) ImGui::SetTooltip("%s: %s\nDrag up or down (Shift: finer), double-click: default", Param(param).name, FormatParam(param, value).c_str());
+    ImGui::EndDisabled();
+
+    // label, dial, value
+    const float alpha = enabled ? 1.0f : 0.4f;
+    ImGui::PushFont(m_fontSmall);
+    const ImVec2 lsz = ImGui::CalcTextSize(label);
+    dl->AddText(ImVec2(origin.x + (cellW - lsz.x) * 0.5f, origin.y), Col(kTextDim, alpha), label);
+    const ImVec2 c(origin.x + cellW * 0.5f, origin.y + smallH + 3 * m_scale + diameter * 0.5f);
+    const float r = diameter * 0.5f;
+    constexpr float a0 = 3.14159265f * 0.75f, a1 = 3.14159265f * 2.25f;
+    dl->AddCircleFilled(c, r - 3 * m_scale, Col(hovered || active ? 0x252C3A : kPanel2, alpha), 32);
+    dl->PathArcTo(c, r - 1.5f * m_scale, a0, a1, 40);
+    dl->PathStroke(Col(kBorder, alpha), ImDrawFlags_None, 3 * m_scale);
+    const bool bipolar = Param(param).min < 0 && Param(param).max > 0;
+    const float from = bipolar ? (a0 + a1) * 0.5f : a0;
+    const float to = a0 + (a1 - a0) * pos;
+    if (std::fabs(to - from) > 0.01f)
+    {
+        dl->PathArcTo(c, r - 1.5f * m_scale, std::min(from, to), std::max(from, to), 40);
+        dl->PathStroke(Col(kAccent, alpha), ImDrawFlags_None, 3 * m_scale);
+    }
+    const ImVec2 tip(c.x + std::cos(to) * (r - 6 * m_scale), c.y + std::sin(to) * (r - 6 * m_scale));
+    dl->AddLine(ImVec2(c.x + std::cos(to) * r * 0.25f, c.y + std::sin(to) * r * 0.25f), tip, Col(kText, alpha), 2 * m_scale);
+    const std::string text = FormatParam(param, value);
+    const ImVec2 vsz = ImGui::CalcTextSize(text.c_str());
+    dl->AddText(ImVec2(origin.x + (cellW - vsz.x) * 0.5f, c.y + r + 3 * m_scale), Col(active ? kAccentLight : kText, alpha), text.c_str());
+    ImGui::PopFont();
+    ImGui::EndGroup();
+    ImGui::PopID();
+}
+
+void EditorUi::Switch(clap_id param, const char* const* labels, int count, float buttonWidth)
+{
+    ImGui::PushID(int(param) + 1000);
+    const int current = int(m_plugin.ParamValue(param) + 0.5);
+    ImGui::PushFont(m_fontSmall);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2 * m_scale, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7 * m_scale, 2 * m_scale));
+    for (int i = 0; i < count; ++i)
+    {
+        if (i) ImGui::SameLine();
+        ImGui::PushID(i);
+        const bool on = i == current;
+        if (on)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Button, ColV(kAccentDark));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ColV(0x075985));
+            ImGui::PushStyleColor(ImGuiCol_Text, ColV(kAccentLight));
+        }
+        if (ImGui::Button(labels[i], ImVec2(buttonWidth, 0)) && !on) m_plugin.ChangeParamFromUi(param, i);
+        if (on) ImGui::PopStyleColor(3);
+        ImGui::PopID();
+    }
+    ImGui::PopStyleVar(2);
+    ImGui::PopFont();
+    ImGui::PopID();
+}
+
+// ---- envelope, filter, effects ---------------------------------------------------------------------
+
+void EditorUi::DrawModules(float height)
+{
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float total = ImGui::GetContentRegionAvail().x;
+    const float gap = st.ItemSpacing.x;
+    const float weights[5] = {1.75f, 1.3f, 1.0f, 1.0f, 1.0f};
+    float sum = 0;
+    for (float w : weights) sum += w;
+    const float unit = (total - gap * 4) / sum;
+
+    const float graphH = std::max(28.0f * m_scale, height - (m_fontSmall->FontSize * 2 + 60 * m_scale) - ImGui::GetFrameHeight() -
+                                                       st.WindowPadding.y * 2 - st.ItemSpacing.y * 2);
+    const float knobD = std::clamp(height * 0.27f, 30.0f * m_scale, 46.0f * m_scale);
+
+    // a module: a framed panel with an LED (lit when it changes the sound) and a title
+    auto begin = [&](const char* id, const char* title, float weight, bool lit) {
+        ImGui::BeginChild(id, ImVec2(unit * weight, height), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float h = ImGui::GetFrameHeight();
+        const float r = 3.5f * m_scale;
+        if (lit) dl->AddCircleFilled(ImVec2(p.x + r, p.y + h * 0.5f), r * 2.2f, Col(kAccent, 0.18f));
+        dl->AddCircleFilled(ImVec2(p.x + r, p.y + h * 0.5f), r, lit ? Col(kAccent) : Col(kBorder));
+        ImGui::SetCursorScreenPos(ImVec2(p.x + r * 2 + 6 * m_scale, p.y));
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(title);
+    };
+    auto knobRow = [&](std::initializer_list<std::pair<clap_id, const char*>> knobs, bool enabled, float diameter) {
+        const float w = ImGui::GetContentRegionAvail().x;
+        const float cell = w / float(knobs.size());
+        const float d = std::min(diameter, cell - 6 * m_scale);
+        const float knobW = KnobWidth(d);
+        const float x0 = ImGui::GetCursorPosX();
+        const float y = ImGui::GetCursorPosY();
+        int i = 0;
+        for (const auto& [id, label] : knobs)
+        {
+            ImGui::SetCursorPos(ImVec2(x0 + cell * float(i) + (cell - knobW) * 0.5f, y));
+            Knob(id, label, d, enabled);
+            ++i;
+        }
+    };
+    auto screen = [&](float h) {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const ImVec2 size(ImGui::GetContentRegionAvail().x, h);
+        ImGui::Dummy(size);
+        ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), Col(0x0A0D12), 4 * m_scale);
+        return std::make_pair(p, size);
+    };
+
+    // amp envelope
+    const bool custom = m_plugin.ParamValue(kParamEnvMode) >= 0.5;
+    begin("##env", "Amp envelope", weights[0], custom);
+    {
+        static const char* const modes[] = {"Own", "Custom"};
+        const float sw = ImGui::CalcTextSize("Custom").x * 0.85f + 14 * m_scale;
+        ImGui::SameLine(ImGui::GetContentRegionMax().x - sw * 2 - 2 * m_scale);
+        Switch(kParamEnvMode, modes, 2, sw);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+            ImGui::SetTooltip("Own: the envelope the instrument was made with.\nCustom: yours, for every key and layer.");
+        auto [p, size] = screen(graphH);
+        // segment widths follow the knob positions, so every setting stays visible
+        const float a = float(m_plugin.ParamValue(kParamAttack)), d = float(m_plugin.ParamValue(kParamDecay));
+        const float s = float(m_plugin.ParamValue(kParamSustain)), r = float(m_plugin.ParamValue(kParamRelease));
+        const float pad = 4 * m_scale;
+        const float w = size.x - pad * 2, h = size.y - pad * 2;
+        const float wa = 0.04f + 0.26f * a, wd = 0.04f + 0.26f * d, wr = 0.04f + 0.26f * r;
+        const float ws = std::max(0.08f, 1.0f - wa - wd - wr);
+        const float k = 1.0f / (wa + wd + ws + wr);
+        const float x0 = p.x + pad, yb = p.y + pad + h, yt = p.y + pad;
+        const ImVec2 pts[5] = {{x0, yb},
+                               {x0 + w * wa * k, yt},
+                               {x0 + w * (wa + wd) * k, yt + h * (1 - s)},
+                               {x0 + w * (wa + wd + ws) * k, yt + h * (1 - s)},
+                               {x0 + w, yb}};
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float alpha = custom ? 1.0f : 0.35f;
+        for (int i = 0; i < 4; ++i)
+            dl->AddQuadFilled(pts[i], pts[i + 1], ImVec2(pts[i + 1].x, yb), ImVec2(pts[i].x, yb), Col(kAccent, 0.15f * alpha));
+        dl->AddPolyline(pts, 5, Col(kAccent, alpha), ImDrawFlags_None, 2 * m_scale);
+        if (!custom)
+        {
+            ImGui::PushFont(m_fontSmall);
+            const char* t = "The instrument's own envelope";
+            const ImVec2 ts = ImGui::CalcTextSize(t);
+            dl->AddText(ImVec2(p.x + (size.x - ts.x) * 0.5f, p.y + (size.y - ts.y) * 0.5f), Col(kTextDim), t);
+            ImGui::PopFont();
+        }
+        knobRow({{kParamAttack, "Attack"}, {kParamDecay, "Decay"}, {kParamSustain, "Sustain"}, {kParamRelease, "Release"}}, custom, knobD);
+    }
+    ImGui::EndChild();
+
+    // filter
+    ImGui::SameLine();
+    const int ftype = int(m_plugin.ParamValue(kParamFilterType) + 0.5);
+    begin("##filter", "Filter", weights[1], ftype != kFilterOff);
+    {
+        static const char* const types[] = {"Off", "LP", "HP", "BP"};
+        float sw = 0;
+        for (const char* t : types) sw += ImGui::CalcTextSize(t).x * 0.85f + 14 * m_scale + 2 * m_scale;
+        ImGui::SameLine(ImGui::GetContentRegionMax().x - sw);
+        Switch(kParamFilterType, types, 4);
+        auto [p, size] = screen(graphH);
+        // response of the 2-pole filter, 20 Hz .. 20 kHz, -24 .. +24 dB
+        const double fc = ToUnits(kParamCutoff, m_plugin.ParamValue(kParamCutoff));
+        const double res = m_plugin.ParamValue(kParamResonance);
+        const double q = ftype == kFilterBandpass ? 0.4 + 14.0 * res : 0.707 * std::pow(10.0, res * 1.2);
+        constexpr int kPoints = 72;
+        ImVec2 pts[kPoints];
+        const float pad = 4 * m_scale;
+        const float h = size.y - pad * 2;
+        for (int i = 0; i < kPoints; ++i)
+        {
+            const double t = double(i) / (kPoints - 1);
+            const double f = 20.0 * std::pow(1000.0, t);
+            const double x = f / fc;
+            const double den = std::sqrt((1 - x * x) * (1 - x * x) + (x / q) * (x / q));
+            double mag = 1.0;
+            switch (ftype)
+            {
+            case kFilterLowpass: mag = 1.0 / den; break;
+            case kFilterHighpass: mag = x * x / den; break;
+            case kFilterBandpass: mag = (x / q) / den; break;
+            default: break;
+            }
+            const double db = std::clamp(20.0 * std::log10(std::max(mag, 1e-6)), -24.0, 24.0);
+            pts[i] = ImVec2(p.x + pad + float(t) * (size.x - pad * 2), p.y + pad + float((24.0 - db) / 48.0) * h);
+        }
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddLine(ImVec2(p.x + pad, p.y + pad + h * 0.5f), ImVec2(p.x + size.x - pad, p.y + pad + h * 0.5f), Col(kBorder));
+        dl->AddPolyline(pts, kPoints, Col(kAccent, ftype == kFilterOff ? 0.35f : 1.0f), ImDrawFlags_None, 2 * m_scale);
+        knobRow({{kParamCutoff, "Cutoff"}, {kParamResonance, "Resonance"}}, ftype != kFilterOff, knobD);
+    }
+    ImGui::EndChild();
+
+    // effects: each one is on while its mix is up
+    struct Fx
+    {
+        const char* id;
+        const char* title;
+        clap_id a, b, mix;
+        const char *la, *lb;
+    };
+    const Fx fx[3] = {
+        {"##chorus", "Chorus", kParamChorusRate, kParamChorusDepth, kParamChorusMix, "Rate", "Depth"},
+        {"##delay", "Delay", kParamDelayTime, kParamDelayFeedback, kParamDelayMix, "Time", "Feedback"},
+        {"##reverb", "Reverb", kParamReverbSize, kParamReverbTone, kParamReverbMix, "Size", "Tone"},
+    };
+    for (int i = 0; i < 3; ++i)
+    {
+        ImGui::SameLine();
+        const Fx& f = fx[i];
+        begin(f.id, f.title, weights[2 + i], m_plugin.ParamValue(f.mix) > 0.0005);
+        // two knobs above the mix when there is room, else three in a row
+        const float textH = m_fontSmall->FontSize * 2 + 6 * m_scale;
+        const float top = ImGui::GetCursorPosY();
+        const float availH = ImGui::GetContentRegionMax().y - top;
+        const float twoRowD = std::min(knobD, (availH - textH * 2 - 6 * m_scale) / 2);
+        if (twoRowD >= 26 * m_scale)
+        {
+            const float gapY = std::max(0.0f, (availH - (textH + twoRowD) * 2) / 3);
+            ImGui::SetCursorPosY(top + gapY);
+            knobRow({{f.a, f.la}, {f.b, f.lb}}, true, twoRowD);
+            ImGui::SetCursorPosY(top + gapY * 2 + textH + twoRowD);
+            knobRow({{f.mix, "Mix"}}, true, twoRowD);
+        }
+        else
+            knobRow({{f.a, f.la}, {f.b, f.lb}, {f.mix, "Mix"}}, true, knobD);
+        ImGui::EndChild();
+    }
+}
+
+// ---- keyboard --------------------------------------------------------------------------------------
+
+namespace
+{
+bool IsBlack(int key)
+{
+    const int n = key % 12;
+    return n == 1 || n == 3 || n == 6 || n == 8 || n == 10;
+}
+
+std::string NoteName(int key)
+{
+    static const char* const names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    return std::string(names[key % 12]) + std::to_string(key / 12 - 1); // 60 = C4
+}
+} // namespace
+
+void EditorUi::DrawKeyboard(const KeyMap* map, float height)
+{
+    const float legendH = ImGui::GetFrameHeight();
+    const float namesH = m_fontSmall->FontSize + 2 * m_scale; // octave names under the keys
+    const float kbH = std::max(48.0f * m_scale, height - legendH - namesH - ImGui::GetStyle().ItemSpacing.y);
+    const float width = ImGui::GetContentRegionAvail().x;
+
+    // the range: what the program uses, whole octaves, at least five of them
+    int lo = 36, hi = 96;
+    if (map && !map->Empty())
+    {
+        lo = map->lowest - map->lowest % 12;
+        hi = map->highest + (11 - map->highest % 12);
+        while (hi - lo + 1 < 60)
+        {
+            if (lo >= 12 && (hi >= 127 - 12 || (lo + hi) / 2 > 60)) lo -= 12;
+            else if (hi <= 127 - 12) hi += 12;
+            else break;
+        }
+        lo = std::max(lo, 0);
+        hi = std::min(hi, 127);
+    }
+    int whites = 0;
+    for (int k = lo; k <= hi; ++k) whites += IsBlack(k) ? 0 : 1;
+    const float ww = width / float(std::max(whites, 1));
+    const float bw = ww * 0.62f, bh = kbH * 0.62f;
+
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##keyboard", ImVec2(width, kbH));
+    ImGui::Dummy(ImVec2(width, namesH - ImGui::GetStyle().ItemSpacing.y));
+    const bool hovered = ImGui::IsItemHovered();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    // geometry
+    std::vector<float> keyX(128, 0.0f);
+    {
+        int w = 0;
+        for (int k = lo; k <= hi; ++k)
+        {
+            if (IsBlack(k))
+                keyX[size_t(k)] = p.x + float(w) * ww - bw * 0.5f;
+            else
+                keyX[size_t(k)] = p.x + float(w++) * ww;
+        }
+    }
+    auto keyAt = [&](ImVec2 m) -> int {
+        if (m.x < p.x || m.x >= p.x + width || m.y < p.y || m.y >= p.y + kbH) return -1;
+        if (m.y < p.y + bh)
+            for (int k = lo; k <= hi; ++k)
+                if (IsBlack(k) && m.x >= keyX[size_t(k)] && m.x < keyX[size_t(k)] + bw) return k;
+        for (int k = lo; k <= hi; ++k)
+            if (!IsBlack(k) && m.x >= keyX[size_t(k)] && m.x < keyX[size_t(k)] + ww) return k;
+        return -1;
+    };
+
+    // playing with the mouse: lower on the key = louder
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const int under = keyAt(mouse);
+    auto velocityAt = [&](int key) {
+        const float h = IsBlack(key) ? bh : kbH;
+        return std::clamp(0.25f + 0.75f * (mouse.y - p.y) / h, 0.05f, 1.0f);
+    };
+    if (ImGui::IsItemActivated() && under >= 0)
+    {
+        m_mouseKey = under;
+        m_plugin.PlayNoteFromUi(under, velocityAt(under));
+    }
+    else if (ImGui::IsItemActive() && under != m_mouseKey && under >= 0)
+    {
+        if (m_mouseKey >= 0) m_plugin.StopNoteFromUi(m_mouseKey);
+        m_mouseKey = under;
+        m_plugin.PlayNoteFromUi(under, velocityAt(under));
+    }
+    if (!ImGui::IsItemActive() && m_mouseKey >= 0)
+    {
+        m_plugin.StopNoteFromUi(m_mouseKey);
+        m_mouseKey = -1;
+    }
+
+    // colors: dark = silent; grey = a neighbour's sample, stretched; blue = a sample of its own;
+    // amber = keyswitch; green = down
+    auto fill = [&](int k) -> ImU32 {
+        const bool black = IsBlack(k);
+        if (m_plugin.KeyDown(k) || k == m_mouseKey) return Col(black ? 0x16A34A : kOk);
+        const KeyInfo* ki = map ? &map->keys[size_t(k)] : nullptr;
+        if (ki && ki->keyswitch) return Col(black ? 0xB45309 : kWarn);
+        if (ki && ki->regions > 0) return ki->ownSample ? Col(black ? 0x0284C7 : 0x7DD3FC) : Col(black ? 0x4B5563 : 0xC7D0DC);
+        if (!map) return Col(black ? 0x111318 : 0xDDE1E8); // nothing loaded: a plain keyboard
+        return Col(black ? 0x111318 : 0x3A404C);
+    };
+    const float round = 3 * m_scale;
+    for (int k = lo; k <= hi; ++k)
+    {
+        if (IsBlack(k)) continue;
+        const ImVec2 a(keyX[size_t(k)] + 0.5f, p.y), b(keyX[size_t(k)] + ww - 0.5f, p.y + kbH);
+        dl->AddRectFilled(a, b, fill(k), round, ImDrawFlags_RoundCornersBottom);
+        if (hovered && under == k) dl->AddRectFilled(a, b, Col(0xFFFFFF, 0.12f), round, ImDrawFlags_RoundCornersBottom);
+    }
+    for (int k = lo; k <= hi; ++k)
+    {
+        if (!IsBlack(k)) continue;
+        const ImVec2 a(keyX[size_t(k)], p.y), b(keyX[size_t(k)] + bw, p.y + bh);
+        dl->AddRectFilled(ImVec2(a.x - 1, a.y), ImVec2(b.x + 1, b.y + 1), Col(kBg), round, ImDrawFlags_RoundCornersBottom);
+        dl->AddRectFilled(a, b, fill(k), round, ImDrawFlags_RoundCornersBottom);
+        if (hovered && under == k) dl->AddRectFilled(a, b, Col(0xFFFFFF, 0.15f), round, ImDrawFlags_RoundCornersBottom);
+    }
+
+    // marks: a bar per velocity layer at the bottom of the key; octave names on the C keys
+    ImGui::PushFont(m_fontSmall);
+    for (int k = lo; k <= hi; ++k)
+    {
+        const bool black = IsBlack(k);
+        const float x = keyX[size_t(k)], w = black ? bw : ww, bottom = black ? p.y + bh : p.y + kbH;
+        const KeyInfo* ki = map ? &map->keys[size_t(k)] : nullptr;
+        if (ki && ki->velocityLayers > 1 && w >= 6 * m_scale)
+        {
+            // one thin bar per velocity layer (up to 8), stacked at the bottom of the key
+            const int n = std::min(ki->velocityLayers, 8);
+            const float bar = std::max(1.0f, 1.5f * m_scale);
+            for (int i = 0; i < n; ++i)
+            {
+                const float y = bottom - 4 * m_scale - float(i) * bar * 2;
+                dl->AddRectFilled(ImVec2(x + w * 0.3f, y - bar), ImVec2(x + w * 0.7f, y), Col(black ? 0xE0F2FE : 0x0C4A6E, 0.8f));
+            }
+        }
+        if (!black && k % 12 == 0)
+        {
+            const std::string name = NoteName(k);
+            const ImVec2 ts = ImGui::CalcTextSize(name.c_str());
+            dl->AddText(ImVec2(x + std::max(0.0f, (ww - ts.x) * 0.5f), p.y + kbH + 1 * m_scale), Col(kTextDim), name.c_str());
+        }
+    }
+    ImGui::PopFont();
+
+    if (hovered && under >= 0)
+    {
+        const KeyInfo* ki = map ? &map->keys[size_t(under)] : nullptr;
+        ImGui::BeginTooltip();
+        ImGui::Text("%s  (key %d)", NoteName(under).c_str(), under);
+        if (ki)
+        {
+            if (!ki->label.empty()) ImGui::TextColored(ColV(kAccentLight), "%s", ki->label.c_str());
+            if (ki->keyswitch)
+                ImGui::TextColored(ColV(kWarn), "Keyswitch%s%s", ki->keyswitchLabel.empty() ? "" : ": ", ki->keyswitchLabel.c_str());
+            if (ki->regions > 0)
+            {
+                ImGui::TextUnformatted(ki->ownSample ? "Plays a sample recorded on this key" : "Plays a neighbouring key's sample, retuned");
+                if (ki->velocityLayers > 1) ImGui::Text("%d velocity layers", ki->velocityLayers);
+                if (ki->roundRobins > 1) ImGui::Text("%d round robins", ki->roundRobins);
+                if (ki->samples > 1) ImGui::Text("%d samples", ki->samples);
+                ImGui::PushFont(m_fontSmall);
+                for (const auto& s : ki->sampleNames) ImGui::TextDisabled("%s", s.c_str());
+                if (ki->samples > int(ki->sampleNames.size())) ImGui::TextDisabled("...");
+                ImGui::PopFont();
+            }
+            else if (!ki->keyswitch)
+                ImGui::TextDisabled(ki->releaseSamples ? "Only release samples" : "Silent");
+        }
+        ImGui::TextDisabled("Click to play; lower on the key plays louder.");
+        ImGui::EndTooltip();
+    }
+
+    // legend
+    ImGui::PushFont(m_fontSmall);
+    auto swatch = [&](uint32_t rgb, const char* text) {
+        const ImVec2 sp = ImGui::GetCursorScreenPos();
+        const float s = ImGui::GetFontSize() * 0.8f;
+        const float y = sp.y + (ImGui::GetFrameHeight() - s) * 0.5f;
+        dl->AddRectFilled(ImVec2(sp.x, y), ImVec2(sp.x + s, y + s), Col(rgb), 2 * m_scale);
+        ImGui::Dummy(ImVec2(s, ImGui::GetFrameHeight()));
+        ImGui::SameLine(0, 5 * m_scale);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s", text);
+        ImGui::SameLine(0, 16 * m_scale);
+    };
+    swatch(0x7DD3FC, "Own sample");
+    swatch(0xC7D0DC, "Neighbour's sample, retuned");
+    swatch(kWarn, "Keyswitch");
+    swatch(kOk, "Playing");
+    ImGui::AlignTextToFramePadding();
+    if (map && !map->Empty())
+    {
+        int sounding = 0, own = 0;
+        for (const auto& k : map->keys)
+        {
+            sounding += k.regions > 0 ? 1 : 0;
+            own += k.regions > 0 && k.ownSample ? 1 : 0;
+        }
+        ImGui::TextDisabled("%d keys sound, %d with their own sample%s", sounding, own,
+                            map->maxLayers > 1 ? (", up to " + std::to_string(map->maxLayers) + " velocity layers (bars)").c_str() : "");
+    }
+    else
+        ImGui::TextDisabled("Load an instrument to see its keys");
+    ImGui::PopFont();
+}
+
+// ---- volume, pan, meter -------------------------------------------------------------------------
+
+void EditorUi::DrawOutputStrip()
+{
+    const ImGuiStyle& st = ImGui::GetStyle();
+    auto slider = [&](clap_id id, float width, const char* tip) {
+        float v = float(m_plugin.ParamValue(id));
+        ImGui::SetNextItemWidth(width);
+        // volume: a number format, so Ctrl+click can type a value; pan: its text ("L30", "C")
+        std::string fmt = id == kParamVolume && v > float(Param(id).min) + 1e-3f ? std::string("%.1f dB") : FormatParam(id, v);
+        if (id != kParamVolume)
+            for (size_t i = 0; i < fmt.size(); ++i) // a literal format: escape '%'
+                if (fmt[i] == '%') fmt.insert(i++, "%");
+        const ParamSpec& spec = Param(id);
+        const bool changed = ImGui::SliderFloat((std::string("##") + spec.key).c_str(), &v, float(spec.min), float(spec.max), fmt.c_str());
+        if (ImGui::IsItemActivated())
+        {
+            m_dragParam = id;
+            m_plugin.BeginGesture(id);
+        }
+        if (changed) m_plugin.SetParamFromUi(id, v);
+        if (ImGui::IsItemDeactivated() && m_dragParam == id)
+        {
+            m_dragParam = CLAP_INVALID_ID;
+            m_plugin.EndGesture(id);
+        }
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) m_plugin.ChangeParamFromUi(id, spec.def);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s", tip);
+    };
+
+    const float voicesW = ImGui::CalcTextSize("Voices: 000").x + 4 * m_scale;
+    const float panW = 90 * m_scale;
+    const float meterW = 150 * m_scale;
+    const float labelsW = ImGui::CalcTextSize("Volume").x + ImGui::CalcTextSize("Pan").x;
+    const float volW = std::max(80.0f * m_scale, ImGui::GetContentRegionAvail().x - voicesW - panW - meterW - labelsW - st.ItemSpacing.x * 6);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Volume");
+    ImGui::SameLine();
+    slider(kParamVolume, volW, "Right-click: 0 dB. Ctrl+click: type a value.");
+    ImGui::SameLine();
+    DrawMeter(meterW, ImGui::GetFrameHeight());
+    ImGui::SameLine();
+    ImGui::TextUnformatted("Pan");
+    ImGui::SameLine();
+    slider(kParamPan, panW, "Right-click: center. Ctrl+click: type a value.");
+    ImGui::SameLine();
+    ImGui::TextDisabled("Voices: %d", m_plugin.Engine().activeVoices.load(std::memory_order_relaxed));
+}
+
+void EditorUi::DrawMeter(float width, float height)
+{
+    // peak levels with a fall-off and a held peak; red once anything went over 0 dBFS
+    float peak[2];
+    m_plugin.TakePeaks(peak[0], peak[1]);
+    const double now = ImGui::GetTime();
+    const float dt = std::min(ImGui::GetIO().DeltaTime, 0.1f);
+    for (int c = 0; c < 2; ++c)
+    {
+        const float db = peak[c] > 1e-5f ? 20.0f * std::log10(peak[c]) : -90.0f;
+        m_meterDb[c] = std::max(db, m_meterDb[c] - 30.0f * dt);
+        if (db >= m_holdDb[c] || now - m_holdTime[c] > 1.5)
+        {
+            m_holdDb[c] = std::max(db, m_meterDb[c]);
+            m_holdTime[c] = now;
+        }
+        if (peak[c] > 1.0f) m_clipped = true;
+    }
+
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##meter", ImVec2(width, height));
+    if (ImGui::IsItemClicked()) m_clipped = false;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Output level: L %s, R %s (peak)%s", m_holdDb[0] > -89 ? (std::to_string(int(std::round(m_holdDb[0]))) + " dB").c_str() : "-inf",
+                          m_holdDb[1] > -89 ? (std::to_string(int(std::round(m_holdDb[1]))) + " dB").c_str() : "-inf",
+                          m_clipped ? "\nIt went over 0 dB: turn the volume down. Click to clear." : "");
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float clipW = 6 * m_scale;
+    const float barW = width - clipW - 3 * m_scale;
+    const float gap = 2 * m_scale;
+    const float barH = (height - gap * 3) / 2;
+    constexpr float kMinDb = -60.0f, kMaxDb = 6.0f;
+    auto xOf = [&](float db) { return p.x + barW * std::clamp((db - kMinDb) / (kMaxDb - kMinDb), 0.0f, 1.0f); };
+    dl->AddRectFilled(p, ImVec2(p.x + barW, p.y + height), Col(kPanel2), 3 * m_scale);
+    for (float db : {-48.0f, -36.0f, -24.0f, -12.0f, -6.0f}) // scale ticks
+        dl->AddLine(ImVec2(xOf(db), p.y + height - 3 * m_scale), ImVec2(xOf(db), p.y + height), Col(kTextDim, 0.4f));
+    for (int c = 0; c < 2; ++c)
+    {
+        const float y0 = p.y + gap + float(c) * (barH + gap), y1 = y0 + barH;
+        const float x = xOf(m_meterDb[c]);
+        // green to -12 dB, amber to 0 dB, red above
+        const float xg = std::min(x, xOf(-12.0f)), xa = std::min(x, xOf(0.0f));
+        if (xg > p.x) dl->AddRectFilled(ImVec2(p.x + gap, y0), ImVec2(xg, y1), Col(kOk));
+        if (xa > xg) dl->AddRectFilled(ImVec2(xg, y0), ImVec2(xa, y1), Col(kWarn));
+        if (x > xa) dl->AddRectFilled(ImVec2(xa, y0), ImVec2(x, y1), Col(kError));
+        if (m_holdDb[c] > kMinDb)
+        {
+            const float hx = xOf(m_holdDb[c]);
+            dl->AddRectFilled(ImVec2(hx - 1.5f * m_scale, y0), ImVec2(hx, y1), Col(m_holdDb[c] > 0 ? kError : kText, 0.9f));
+        }
+    }
+    const float zero = xOf(0.0f);
+    dl->AddLine(ImVec2(zero, p.y + 1), ImVec2(zero, p.y + height - 1), Col(kTextDim, 0.5f));
+    dl->AddRectFilled(ImVec2(p.x + width - clipW, p.y), ImVec2(p.x + width, p.y + height), m_clipped ? Col(kError) : Col(kPanel2), 2 * m_scale);
+}
+
+void EditorUi::StartSearch(bool more)
+{
+    m_filters.q = m_search;
+    const CloudSession::SearchFilters f = m_filters;
+    CloudSession* cp = &m_plugin.Cloud();
+    m_actions.push_back([cp, f, more] { cp->Search(f, more); });
+}
+
+void EditorUi::DrawCategoryTree(const CloudSession::View& v, CloudSession* /*cloud*/)
+{
+    // The instrument categories with how many programs each has for the other filters; a category
+    // opens to show its subcategories.
+    const std::string& cat = m_filters.instrument;
+    auto parentOf = [](const std::string& path) {
+        const size_t slash = path.find_last_of('/');
+        return slash == std::string::npos ? std::string() : path.substr(0, slash);
+    };
+    auto isOpen = [&](const std::string& path) { return cat == path || cat.rfind(path + "/", 0) == 0; };
+    auto count = [&](const std::string& path) -> int64_t {
+        const auto it = v.instrumentCounts.find(path);
+        return it == v.instrumentCounts.end() ? 0 : it->second;
+    };
+    const bool counted = v.allCount >= 0;
+
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 2 * m_scale));
+    auto node = [&](const std::string& value, const std::string& label, int depth, bool hasKids, int64_t n) {
+        const bool selected = value == cat;
+        const std::string caret = hasKids ? (isOpen(value) ? "v " : "> ") : "  ";
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + float(depth) * 12.0f * m_scale);
+        const float rightW = ImGui::CalcTextSize("00000").x;
+        ImGui::PushID(value.c_str());
+        if (selected) ImGui::PushStyleColor(ImGuiCol_Text, ColV(kAccentLight));
+        const bool clicked = ImGui::Selectable((caret + label).c_str(), selected, ImGuiSelectableFlags_None,
+                                               ImVec2(ImGui::GetContentRegionAvail().x - rightW, 0));
+        if (selected) ImGui::PopStyleColor();
+        if (n >= 0)
+        {
+            ImGui::SameLine(ImGui::GetContentRegionMax().x - ImGui::CalcTextSize(std::to_string(n).c_str()).x);
+            ImGui::TextDisabled("%lld", static_cast<long long>(n));
+        }
+        ImGui::PopID();
+        if (clicked && !selected)
+        {
+            m_filters.instrument = value;
+            StartSearch();
+        }
+    };
+
+    node(std::string(), "All instruments", 0, false, counted ? v.allCount : -1);
+    if (v.instrumentTerms.empty())
+    {
+        ImGui::TextDisabled(v.searching ? "Loading categories..." : "No categories");
+        ImGui::PopStyleVar();
+        return;
+    }
+    // which terms have subterms with programs
+    std::vector<std::string> withKids;
+    for (const auto& t : v.instrumentTerms)
+        if (t.depth > 0 && (!counted || count(t.value) > 0)) withKids.push_back(parentOf(t.value));
+    auto hasKids = [&](const std::string& p) { return std::find(withKids.begin(), withKids.end(), p) != withKids.end(); };
+    for (const auto& t : v.instrumentTerms)
+    {
+        const int64_t n = counted ? count(t.value) : -1;
+        if (counted && n <= 0 && t.value != cat) continue;
+        if (t.depth > 0 && !isOpen(parentOf(t.value))) continue;
+        node(t.value, t.label, t.depth, hasKids(t.value), n);
+    }
+    ImGui::PopStyleVar();
 }
 
 void EditorUi::DrawInstallStatus()
@@ -448,15 +1142,11 @@ void EditorUi::DrawCloud()
             const bool enter = ImGui::InputTextWithHint("##search", "Search instruments: piano, strings, 808...", m_search, sizeof m_search,
                                                         ImGuiInputTextFlags_EnterReturnsTrue);
             ImGui::SameLine();
-            if (ImGui::Button("Search") || enter)
-            {
-                const std::string q = m_search;
-                m_actions.push_back([cp, q] { cp->Search(q, false); });
-            }
+            if (ImGui::Button("Search") || enter) StartSearch();
             if (!m_initialSearch && !v.searched && !v.searching)
             {
                 m_initialSearch = true;
-                m_actions.push_back([cp] { cp->Search(std::string(), false); });
+                StartSearch();
             }
         }
         else if (signedIn && !v.libraryLoaded && !v.libraryLoading && v.libraryError.empty())
@@ -476,6 +1166,56 @@ void EditorUi::DrawCloud()
 
         if (m_cloudMode == CloudMode::Catalog)
         {
+            // categories on the left, like the web keyboard's browser
+            const float treeW = std::min(230.0f * m_scale, ImGui::GetContentRegionAvail().x * 0.3f);
+            ImGui::BeginChild("##tree", ImVec2(treeW, -statusH), ImGuiChildFlags_Borders);
+            DrawCategoryTree(v, cp);
+            ImGui::EndChild();
+            ImGui::SameLine();
+            ImGui::BeginGroup();
+            // other filters
+            auto combo = [&](const char* id, const char* any, const std::vector<CloudSession::Term>& terms, std::string& value, float w) {
+                std::string preview = any;
+                for (const auto& t : terms)
+                    if (t.value == value) preview = t.label;
+                ImGui::SetNextItemWidth(w);
+                if (ImGui::BeginCombo(id, preview.c_str(), ImGuiComboFlags_HeightLarge))
+                {
+                    if (ImGui::Selectable(any, value.empty()) && !value.empty())
+                    {
+                        value.clear();
+                        StartSearch();
+                    }
+                    for (const auto& t : terms)
+                    {
+                        const std::string label = std::string(size_t(t.depth) * 3, ' ') + t.label;
+                        if (ImGui::Selectable((label + "##" + t.value).c_str(), t.value == value) && t.value != value)
+                        {
+                            value = t.value;
+                            StartSearch();
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+            };
+            const float comboW = std::min(180.0f * m_scale, ImGui::GetContentRegionAvail().x * 0.33f);
+            combo("##character", "Any character", v.characterTerms, m_filters.character, comboW);
+            ImGui::SameLine();
+            combo("##genre", "Any genre", v.genreTerms, m_filters.genre, comboW);
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            if (v.total >= 0) ImGui::TextDisabled("%lld programs", static_cast<long long>(v.total));
+            if (!m_filters.character.empty() || !m_filters.genre.empty() || !m_filters.instrument.empty())
+            {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Clear filters"))
+                {
+                    m_filters.character.clear();
+                    m_filters.genre.clear();
+                    m_filters.instrument.clear();
+                    StartSearch();
+                }
+            }
             if (ImGui::BeginTable("##results", 4, tableFlags, ImVec2(0, -statusH)))
             {
                 ImGui::TableSetupScrollFreeze(0, 1);
@@ -543,14 +1283,15 @@ void EditorUi::DrawCloud()
                     ImGui::BeginDisabled(v.searching);
                     if (ImGui::Button("More results"))
                     {
-                        const std::string q = v.query;
-                        m_actions.push_back([cp, q] { cp->Search(q, true); });
+                        const CloudSession::SearchFilters f = v.filters;
+                        m_actions.push_back([cp, f] { cp->Search(f, true); });
                     }
                     ImGui::EndDisabled();
                 }
                 ImGui::EndTable();
             }
             if (v.searching && v.results.empty()) ImGui::TextDisabled("Searching...");
+            ImGui::EndGroup();
         }
         else if (!signedIn)
         {
@@ -687,38 +1428,6 @@ void EditorUi::DrawCloud()
         }
     });
     DrawInstallStatus();
-}
-
-void EditorUi::DrawVolume()
-{
-    float db = float(m_plugin.VolumeDb());
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Volume");
-    ImGui::SameLine();
-    const float voicesW = ImGui::CalcTextSize("Voices: 000").x;
-    ImGui::SetNextItemWidth(std::max(80.0f, ImGui::GetContentRegionAvail().x - voicesW - ImGui::GetStyle().ItemSpacing.x));
-    const char* fmt = db <= float(kVolumeMinDb) + 1e-3f ? "-inf dB" : "%.1f dB";
-    const bool changed = ImGui::SliderFloat("##volume", &db, float(kVolumeMinDb), float(kVolumeMaxDb), fmt);
-    if (ImGui::IsItemActivated())
-    {
-        m_volumeActive = true;
-        m_plugin.BeginVolumeGesture();
-    }
-    if (changed) m_plugin.SetVolumeFromUi(db);
-    if (ImGui::IsItemDeactivated() && m_volumeActive)
-    {
-        m_volumeActive = false;
-        m_plugin.EndVolumeGesture();
-    }
-    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) // reset to 0 dB
-    {
-        m_plugin.BeginVolumeGesture();
-        m_plugin.SetVolumeFromUi(kVolumeDefaultDb);
-        m_plugin.EndVolumeGesture();
-    }
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Right-click: 0 dB. Ctrl+click: type a value.");
-    ImGui::SameLine();
-    ImGui::TextDisabled("Voices: %d", m_plugin.Engine().activeVoices.load(std::memory_order_relaxed));
 }
 
 void EditorUi::DrawAbout()

@@ -1,0 +1,78 @@
+#pragma once
+// The plugin's parameters: one table for the host (CLAP params), the state and the editor.
+//
+// Knob-like parameters store their knob position (0..1), so host automation moves them the way
+// the knob does; ToUnits() turns a position into seconds, Hz, ... Volume is in dB, Pan in -1..1,
+// the switches are choice indexes.
+
+#include <clap/clap.h>
+
+#include <cstdint>
+#include <string>
+
+namespace scp
+{
+
+enum ParamId : clap_id
+{
+    kParamVolume = 0,
+    kParamPan,
+    kParamEnvMode,
+    kParamAttack,
+    kParamDecay,
+    kParamSustain,
+    kParamRelease,
+    kParamFilterType,
+    kParamCutoff,
+    kParamResonance,
+    kParamChorusRate,
+    kParamChorusDepth,
+    kParamChorusMix,
+    kParamDelayTime,
+    kParamDelayFeedback,
+    kParamDelayMix,
+    kParamReverbSize,
+    kParamReverbTone,
+    kParamReverbMix,
+    kParamCount
+};
+
+enum class Unit : uint8_t
+{
+    Decibels, ///< plain dB, min = silence
+    Pan,      ///< -1 left .. +1 right
+    Choice,   ///< index into choices
+    Seconds,  ///< position, exponential lo..hi
+    Hertz,    ///< position, exponential lo..hi
+    Percent,  ///< position shown as 0..100 %
+};
+
+struct ParamSpec
+{
+    ParamId id;
+    const char* key;    ///< state key: stable, never rename
+    const char* name;   ///< shown by hosts and the editor
+    const char* module; ///< CLAP module path ("Filter", "Effects/Delay")
+    double min, max, def;
+    Unit unit;
+    double lo = 0, hi = 0;             ///< Seconds/Hertz: what positions 0 and 1 mean
+    const char* const* choices = nullptr; ///< Choice: max + 1 names
+};
+
+constexpr double kVolumeMinDb = -60.0;
+constexpr double kVolumeMaxDb = 12.0;
+
+enum EnvMode : int { kEnvOwn = 0, kEnvCustom = 1 };
+enum FilterType : int { kFilterOff = 0, kFilterLowpass, kFilterHighpass, kFilterBandpass };
+
+const ParamSpec& Param(clap_id id);  ///< id must be < kParamCount
+const ParamSpec* FindParam(const std::string& key);
+double ClampParam(clap_id id, double value);
+/// Seconds or Hz for exponential positions, the value itself otherwise.
+double ToUnits(clap_id id, double value);
+/// The inverse of ToUnits.
+double FromUnits(clap_id id, double units);
+std::string FormatParam(clap_id id, double value);
+bool ParseParam(clap_id id, const char* text, double& value);
+
+} // namespace scp

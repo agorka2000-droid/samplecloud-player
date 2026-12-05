@@ -1,0 +1,189 @@
+#include "params.h"
+
+#include <algorithm>
+#include <array>
+#include <clocale>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace scp
+{
+
+namespace
+{
+const char* const kEnvModes[] = {"Own", "Custom"};
+const char* const kFilterTypes[] = {"Off", "Low pass", "High pass", "Band pass"};
+
+// Positions of the defaults: the web keyboard's (sample.cloud/keyboard), except that every effect
+// starts dry, so a project saved before the effects existed sounds the same.
+double Pos(double lo, double hi, double v) { return std::log(v / lo) / std::log(hi / lo); }
+
+const std::array<ParamSpec, kParamCount>& Table()
+{
+    static const std::array<ParamSpec, kParamCount> t = {{
+        {kParamVolume, "volume", "Volume", "", kVolumeMinDb, kVolumeMaxDb, 0.0, Unit::Decibels},
+        {kParamPan, "pan", "Pan", "", -1.0, 1.0, 0.0, Unit::Pan},
+        {kParamEnvMode, "env_mode", "Envelope", "Envelope", 0, 1, kEnvOwn, Unit::Choice, 0, 0, kEnvModes},
+        {kParamAttack, "env_attack", "Attack", "Envelope", 0, 1, Pos(0.001, 10.0, 0.002), Unit::Seconds, 0.001, 10.0},
+        {kParamDecay, "env_decay", "Decay", "Envelope", 0, 1, Pos(0.005, 20.0, 0.6), Unit::Seconds, 0.005, 20.0},
+        {kParamSustain, "env_sustain", "Sustain", "Envelope", 0, 1, 1.0, Unit::Percent},
+        {kParamRelease, "env_release", "Release", "Envelope", 0, 1, Pos(0.005, 20.0, 0.4), Unit::Seconds, 0.005, 20.0},
+        {kParamFilterType, "filter_type", "Filter", "Filter", 0, 3, kFilterOff, Unit::Choice, 0, 0, kFilterTypes},
+        {kParamCutoff, "filter_cutoff", "Cutoff", "Filter", 0, 1, 1.0, Unit::Hertz, 20.0, 20000.0},
+        {kParamResonance, "filter_resonance", "Resonance", "Filter", 0, 1, 0.2, Unit::Percent},
+        {kParamChorusRate, "chorus_rate", "Chorus rate", "Effects/Chorus", 0, 1, 0.45, Unit::Hertz, 0.05, 5.0},
+        {kParamChorusDepth, "chorus_depth", "Chorus depth", "Effects/Chorus", 0, 1, 0.5, Unit::Percent},
+        {kParamChorusMix, "chorus_mix", "Chorus mix", "Effects/Chorus", 0, 1, 0.0, Unit::Percent},
+        {kParamDelayTime, "delay_time", "Delay time", "Effects/Delay", 0, 1, 0.62, Unit::Seconds, 0.02, 1.5},
+        {kParamDelayFeedback, "delay_feedback", "Delay feedback", "Effects/Delay", 0, 1, 0.35, Unit::Percent},
+        {kParamDelayMix, "delay_mix", "Delay mix", "Effects/Delay", 0, 1, 0.0, Unit::Percent},
+        {kParamReverbSize, "reverb_size", "Reverb size", "Effects/Reverb", 0, 1, 0.45, Unit::Percent},
+        {kParamReverbTone, "reverb_tone", "Reverb tone", "Effects/Reverb", 0, 1, 0.7, Unit::Percent},
+        {kParamReverbMix, "reverb_mix", "Reverb mix", "Effects/Reverb", 0, 1, 0.0, Unit::Percent},
+    }};
+    return t;
+}
+
+std::string Printf(const char* fmt, double v)
+{
+    char buf[64];
+    std::snprintf(buf, sizeof buf, fmt, v);
+    return buf;
+}
+
+// Locale-independent: hosts may set a locale with ',' as the decimal separator.
+bool ReadNumber(const char* text, double& out, const char** end)
+{
+    std::string s;
+    const char* p = text;
+    while (*p == ' ' || *p == '\t') ++p;
+    while (*p && (std::strchr("+-0123456789.,eE", *p) != nullptr)) s += (*p == ',' ? '.' : *p), ++p;
+    if (s.empty()) return false;
+    char* e = nullptr;
+    // strtod honours the C locale's separator: swap '.' for it.
+    const char point = *std::localeconv()->decimal_point;
+    for (char& c : s)
+        if (c == '.') c = point;
+    out = std::strtod(s.c_str(), &e);
+    if (e == s.c_str()) return false;
+    *end = p;
+    return true;
+}
+} // namespace
+
+const ParamSpec& Param(clap_id id) { return Table()[id < kParamCount ? id : 0]; }
+
+const ParamSpec* FindParam(const std::string& key)
+{
+    for (const auto& p : Table())
+        if (key == p.key) return &p;
+    return nullptr;
+}
+
+double ClampParam(clap_id id, double value)
+{
+    const ParamSpec& p = Param(id);
+    if (!std::isfinite(value)) return p.def;
+    value = std::clamp(value, p.min, p.max);
+    if (p.unit == Unit::Choice) value = std::round(value);
+    return value;
+}
+
+double ToUnits(clap_id id, double value)
+{
+    const ParamSpec& p = Param(id);
+    if (p.unit == Unit::Seconds || p.unit == Unit::Hertz) return p.lo * std::pow(p.hi / p.lo, std::clamp(value, 0.0, 1.0));
+    return value;
+}
+
+double FromUnits(clap_id id, double units)
+{
+    const ParamSpec& p = Param(id);
+    if (p.unit == Unit::Seconds || p.unit == Unit::Hertz)
+        return std::clamp(std::log(std::max(units, 1e-9) / p.lo) / std::log(p.hi / p.lo), 0.0, 1.0);
+    return units;
+}
+
+std::string FormatParam(clap_id id, double value)
+{
+    const ParamSpec& p = Param(id);
+    switch (p.unit)
+    {
+    case Unit::Decibels: return value <= p.min + 1e-6 ? "-inf dB" : Printf("%.1f dB", value);
+    case Unit::Pan:
+        if (std::fabs(value) < 0.005) return "C";
+        return Printf(value < 0 ? "L%.0f" : "R%.0f", std::fabs(value) * 100.0);
+    case Unit::Choice: return p.choices[int(ClampParam(id, value))];
+    case Unit::Seconds:
+    {
+        const double s = ToUnits(id, value);
+        return s < 1.0 ? Printf("%.0f ms", s * 1000.0) : Printf("%.2f s", s);
+    }
+    case Unit::Hertz:
+    {
+        const double hz = ToUnits(id, value);
+        if (hz < 10.0) return Printf("%.2f Hz", hz);
+        if (hz < 1000.0) return Printf("%.0f Hz", hz);
+        return Printf(hz < 10000.0 ? "%.2f kHz" : "%.1f kHz", hz / 1000.0);
+    }
+    case Unit::Percent: return Printf("%.0f%%", value * 100.0);
+    }
+    return Printf("%g", value);
+}
+
+bool ParseParam(clap_id id, const char* text, double& value)
+{
+    if (!text || id >= kParamCount) return false;
+    const ParamSpec& p = Param(id);
+    if (p.unit == Unit::Choice)
+    {
+        for (int i = 0; i <= int(p.max); ++i)
+            if (!std::strcmp(text, p.choices[i]))
+            {
+                value = i;
+                return true;
+            }
+    }
+    if (p.unit == Unit::Decibels && std::strstr(text, "inf"))
+    {
+        value = p.min;
+        return true;
+    }
+    if (p.unit == Unit::Pan)
+    {
+        if (text[0] == 'C' && text[1] == 0)
+        {
+            value = 0;
+            return true;
+        }
+        if (text[0] == 'L' || text[0] == 'R')
+        {
+            double n = 0;
+            const char* end = nullptr;
+            if (!ReadNumber(text + 1, n, &end)) return false;
+            value = ClampParam(id, (text[0] == 'L' ? -n : n) / 100.0);
+            return true;
+        }
+    }
+    double n = 0;
+    const char* end = nullptr;
+    if (!ReadNumber(text, n, &end)) return false;
+    while (*end == ' ') ++end;
+    switch (p.unit)
+    {
+    case Unit::Seconds:
+        if (!std::strncmp(end, "ms", 2)) n /= 1000.0;
+        value = FromUnits(id, n);
+        return true;
+    case Unit::Hertz:
+        if (*end == 'k' || *end == 'K') n *= 1000.0;
+        value = FromUnits(id, n);
+        return true;
+    case Unit::Percent: value = ClampParam(id, n / 100.0); return true;
+    default: value = ClampParam(id, n); return true;
+    }
+}
+
+} // namespace scp

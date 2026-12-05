@@ -31,9 +31,7 @@ const clap_plugin_descriptor kDescriptor = {
     kFeatures,
 };
 
-constexpr double kMuteDb = -144.0;
-
-double ClampVolume(double db) { return std::clamp(db, kVolumeMinDb, kVolumeMaxDb); }
+double DbToGain(double db) { return db <= kVolumeMinDb + 1e-6 ? 0.0 : std::pow(10.0, db / 20.0); }
 } // namespace
 
 // =====================================================================================
@@ -55,6 +53,7 @@ struct PluginCallbacks
     static void reset(const clap_plugin* p)
     {
         PlayerPlugin* self = PlayerPlugin::From(p);
+        self->m_fx.Reset();
         std::unique_lock<std::mutex> lk(self->m_engine.RenderMutex(), std::try_to_lock);
         if (lk.owns_lock()) self->m_engine.Synth().allSoundOff();
     }
@@ -207,6 +206,7 @@ PlayerPlugin::PlayerPlugin(const clap_host* host) : m_host(host)
     m_plugin.process = PluginCallbacks::process;
     m_plugin.get_extension = PluginCallbacks::get_extension;
     m_plugin.on_main_thread = PluginCallbacks::on_main_thread;
+    for (uint32_t i = 0; i < kParamCount; ++i) m_params[i].store(Param(i).def, std::memory_order_relaxed);
 }
 
 PlayerPlugin::~PlayerPlugin()
@@ -243,7 +243,13 @@ bool PlayerPlugin::Init()
 bool PlayerPlugin::Activate(double sampleRate, uint32_t /*minFrames*/, uint32_t maxFrames)
 {
     m_engine.Configure(sampleRate, maxFrames);
-    m_appliedVolumeDb = 1e9;
+    {
+        // The volume is applied after the effects, by FxChain; sfizz plays at 0 dB.
+        std::lock_guard<std::mutex> lk(m_engine.RenderMutex());
+        m_engine.Synth().setVolume(0.0f);
+    }
+    m_fx.Prepare(sampleRate);
+    m_appliedEnvelope.fill(-1.0f);
     m_active = true;
     return true;
 }
@@ -281,11 +287,15 @@ clap_process_status PlayerPlugin::Process(const clap_process* pr)
     const uint32_t nEvents = pr->in_events ? pr->in_events->size(pr->in_events) : 0;
     if (!lk.owns_lock())
     {
-        // The loader owns the synth: keep parameter values, drop notes, output silence.
+        // The loader owns the synth: keep parameter values, drop notes, let the effects ring out.
         for (uint32_t i = 0; i < nEvents; ++i) HandleEvent(pr->in_events->get(pr->in_events, i), false);
+        m_noteRead.store(m_noteWrite.load(std::memory_order_acquire), std::memory_order_release);
+        m_keysDown[0].store(0, std::memory_order_relaxed);
+        m_keysDown[1].store(0, std::memory_order_relaxed);
         std::memset(outs[0], 0, frames * sizeof(float));
         std::memset(outs[1], 0, frames * sizeof(float));
-        pr->audio_outputs[0].constant_mask = 3;
+        m_fx.Process(outs[0], outs[1], frames, CurrentFx());
+        pr->audio_outputs[0].constant_mask = 0;
         return CLAP_PROCESS_CONTINUE;
     }
 
@@ -299,20 +309,113 @@ clap_process_status PlayerPlugin::Process(const clap_process* pr)
             synth.disableFreeWheeling();
     }
 
+    // sfizz sets a voice's envelope up when the note starts: the envelope is applied before each
+    // note-on (an automation event just before a note counts)
+    ApplyEnvelope();
     for (uint32_t i = 0; i < nEvents; ++i) HandleEvent(pr->in_events->get(pr->in_events, i), true);
-    ApplyVolume(m_volumeDb.load(std::memory_order_relaxed));
+    DrainUiNotes();
 
     synth.renderBlock(outs, frames, 1);
+    m_fx.Process(outs[0], outs[1], frames, CurrentFx());
     pr->audio_outputs[0].constant_mask = 0;
     m_engine.activeVoices.store(synth.getNumActiveVoices(), std::memory_order_relaxed);
+    for (int c = 0; c < 2; ++c)
+    {
+        const float p = c ? m_fx.PeakRight() : m_fx.PeakLeft();
+        if (p > m_peak[c].load(std::memory_order_relaxed)) m_peak[c].store(p, std::memory_order_relaxed);
+    }
     return CLAP_PROCESS_CONTINUE;
 }
 
-void PlayerPlugin::ApplyVolume(double db)
+FxSettings PlayerPlugin::CurrentFx() const
 {
-    if (db == m_appliedVolumeDb) return;
-    m_appliedVolumeDb = db;
-    m_engine.Synth().setVolume(float(db <= kVolumeMinDb + 1e-6 ? kMuteDb : db));
+    auto v = [this](clap_id id) { return float(ParamValue(id)); };
+    auto u = [this](clap_id id) { return float(ToUnits(id, ParamValue(id))); };
+    FxSettings s;
+    s.gain = float(DbToGain(ParamValue(kParamVolume)));
+    s.pan = v(kParamPan);
+    s.filterType = int(ParamValue(kParamFilterType) + 0.5);
+    s.cutoffHz = u(kParamCutoff);
+    s.resonance = v(kParamResonance);
+    s.chorusHz = u(kParamChorusRate);
+    s.chorusDepth = v(kParamChorusDepth);
+    s.chorusMix = v(kParamChorusMix);
+    s.delaySec = u(kParamDelayTime);
+    s.delayFeedback = 0.9f * v(kParamDelayFeedback);
+    s.delayMix = v(kParamDelayMix);
+    s.reverbSize = v(kParamReverbSize);
+    s.reverbTone = v(kParamReverbTone);
+    s.reverbMix = v(kParamReverbMix);
+    return s;
+}
+
+void PlayerPlugin::ApplyEnvelope()
+{
+    const std::array<float, 5> env = {float(ParamValue(kParamEnvMode) >= 0.5 ? 1 : 0), float(ToUnits(kParamAttack, ParamValue(kParamAttack))),
+                                      float(ToUnits(kParamDecay, ParamValue(kParamDecay))), float(ParamValue(kParamSustain)),
+                                      float(ToUnits(kParamRelease, ParamValue(kParamRelease)))};
+    if (env == m_appliedEnvelope) return;
+    m_appliedEnvelope = env;
+    m_engine.Synth().setAmpEnvelopeOverride(env[0] > 0, env[1], env[2], env[3], env[4]);
+}
+
+void PlayerPlugin::SetKeyDown(int key, bool down)
+{
+    if (key < 0 || key > 127) return;
+    auto& word = m_keysDown[key >> 6];
+    const uint64_t bit = uint64_t(1) << (key & 63);
+    const uint64_t old = word.load(std::memory_order_relaxed);
+    word.store(down ? (old | bit) : (old & ~bit), std::memory_order_relaxed);
+}
+
+bool PlayerPlugin::KeyDown(int key) const
+{
+    if (key < 0 || key > 127) return false;
+    return (m_keysDown[key >> 6].load(std::memory_order_relaxed) >> (key & 63)) & 1;
+}
+
+void PlayerPlugin::TakePeaks(float& left, float& right)
+{
+    left = m_peak[0].exchange(0.0f, std::memory_order_relaxed);
+    right = m_peak[1].exchange(0.0f, std::memory_order_relaxed);
+}
+
+void PlayerPlugin::PlayNoteFromUi(int key, float velocity)
+{
+    if (key < 0 || key > 127) return;
+    const uint32_t w = m_noteWrite.load(std::memory_order_relaxed);
+    if (w - m_noteRead.load(std::memory_order_acquire) >= kNoteQueueSize) return;
+    m_noteQueue[w % kNoteQueueSize] = UiNote{uint8_t(key), std::clamp(velocity, 0.01f, 1.0f)};
+    m_noteWrite.store(w + 1, std::memory_order_release);
+}
+
+void PlayerPlugin::StopNoteFromUi(int key)
+{
+    if (key < 0 || key > 127) return;
+    const uint32_t w = m_noteWrite.load(std::memory_order_relaxed);
+    if (w - m_noteRead.load(std::memory_order_acquire) >= kNoteQueueSize) return;
+    m_noteQueue[w % kNoteQueueSize] = UiNote{uint8_t(key), 0.0f};
+    m_noteWrite.store(w + 1, std::memory_order_release);
+}
+
+void PlayerPlugin::DrainUiNotes()
+{
+    uint32_t r = m_noteRead.load(std::memory_order_relaxed);
+    const uint32_t w = m_noteWrite.load(std::memory_order_acquire);
+    sfz::Sfizz& synth = m_engine.Synth();
+    for (; r != w; ++r)
+    {
+        const UiNote n = m_noteQueue[r % kNoteQueueSize];
+        if (n.velocity > 0)
+        {
+            ApplyEnvelope();
+            synth.hdNoteOn(0, n.key, n.velocity);
+        }
+        else
+            synth.hdNoteOff(0, n.key, 0.0f);
+        SetKeyDown(n.key, n.velocity > 0);
+    }
+    m_noteRead.store(r, std::memory_order_release);
 }
 
 void PlayerPlugin::HandleEvent(const clap_event_header* hdr, bool synthLocked)
@@ -322,7 +425,7 @@ void PlayerPlugin::HandleEvent(const clap_event_header* hdr, bool synthLocked)
     if (hdr->type == CLAP_EVENT_PARAM_VALUE)
     {
         const auto* ev = reinterpret_cast<const clap_event_param_value*>(hdr);
-        if (ev->param_id == kParamVolume) m_volumeDb.store(ClampVolume(ev->value), std::memory_order_relaxed);
+        if (ev->param_id < kParamCount) m_params[ev->param_id].store(ClampParam(ev->param_id, ev->value), std::memory_order_relaxed);
         return;
     }
     if (!synthLocked) return;
@@ -338,25 +441,43 @@ void PlayerPlugin::HandleEvent(const clap_event_header* hdr, bool synthLocked)
         if (ev->velocity <= 0.0)
             synth.hdNoteOff(time, ev->key, 0.0f);
         else
+        {
+            ApplyEnvelope();
             synth.hdNoteOn(time, ev->key, float(std::min(ev->velocity, 1.0)));
+        }
+        SetKeyDown(ev->key, ev->velocity > 0.0);
         break;
     }
     case CLAP_EVENT_NOTE_OFF:
     {
         const auto* ev = reinterpret_cast<const clap_event_note*>(hdr);
         if (ev->key >= 0 && ev->key <= 127)
+        {
             synth.hdNoteOff(time, ev->key, float(std::clamp(ev->velocity, 0.0, 1.0)));
+            SetKeyDown(ev->key, false);
+        }
         else
-            for (int k = 0; k < 128; ++k) synth.hdNoteOff(time, k, 0.0f); // wildcard: release all
+            for (int k = 0; k < 128; ++k)
+            {
+                synth.hdNoteOff(time, k, 0.0f); // wildcard: release all
+                SetKeyDown(k, false);
+            }
         break;
     }
     case CLAP_EVENT_NOTE_CHOKE:
     {
         const auto* ev = reinterpret_cast<const clap_event_note*>(hdr);
         if (ev->key >= 0 && ev->key <= 127)
+        {
             synth.hdNoteOff(time, ev->key, 0.0f);
+            SetKeyDown(ev->key, false);
+        }
         else
+        {
             synth.allSoundOff();
+            m_keysDown[0].store(0, std::memory_order_relaxed);
+            m_keysDown[1].store(0, std::memory_order_relaxed);
+        }
         break;
     }
     case CLAP_EVENT_MIDI:
@@ -375,17 +496,28 @@ void PlayerPlugin::HandleMidi(uint32_t time, const uint8_t d[3])
     const int t = int(time);
     switch (d[0] & 0xF0)
     {
-    case 0x80: synth.noteOff(t, d[1] & 0x7F, d[2] & 0x7F); break;
+    case 0x80:
+        synth.noteOff(t, d[1] & 0x7F, d[2] & 0x7F);
+        SetKeyDown(d[1] & 0x7F, false);
+        break;
     case 0x90:
         if ((d[2] & 0x7F) == 0)
             synth.noteOff(t, d[1] & 0x7F, 0);
         else
+        {
+            ApplyEnvelope();
             synth.noteOn(t, d[1] & 0x7F, d[2] & 0x7F);
+        }
+        SetKeyDown(d[1] & 0x7F, (d[2] & 0x7F) != 0);
         break;
     case 0xA0: synth.polyAftertouch(t, d[1] & 0x7F, d[2] & 0x7F); break;
     case 0xB0:
         if (d[1] == 120 || d[1] == 123) // all sound off / all notes off
+        {
             synth.allSoundOff();
+            m_keysDown[0].store(0, std::memory_order_relaxed);
+            m_keysDown[1].store(0, std::memory_order_relaxed);
+        }
         else
             synth.cc(t, d[1] & 0x7F, d[2] & 0x7F);
         break;
@@ -402,47 +534,40 @@ void PlayerPlugin::HandleMidi(uint32_t time, const uint8_t d[3])
 
 bool PlayerPlugin::ParamsGetInfo(uint32_t index, clap_param_info* info) const
 {
-    if (index != 0) return false;
+    if (index >= kParamCount) return false;
+    const ParamSpec& p = Param(index);
     std::memset(info, 0, sizeof(*info));
-    info->id = kParamVolume;
+    info->id = p.id;
     info->flags = CLAP_PARAM_IS_AUTOMATABLE;
-    std::snprintf(info->name, sizeof(info->name), "%s", "Volume");
-    info->module[0] = 0;
-    info->min_value = kVolumeMinDb;
-    info->max_value = kVolumeMaxDb;
-    info->default_value = kVolumeDefaultDb;
+    if (p.unit == Unit::Choice) info->flags |= CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_ENUM;
+    std::snprintf(info->name, sizeof(info->name), "%s", p.name);
+    std::snprintf(info->module, sizeof(info->module), "%s", p.module);
+    info->min_value = p.min;
+    info->max_value = p.max;
+    info->default_value = p.def;
     return true;
 }
 
 bool PlayerPlugin::ParamsGetValue(clap_id id, double* value) const
 {
-    if (id != kParamVolume) return false;
-    *value = m_volumeDb.load(std::memory_order_relaxed);
+    if (id >= kParamCount) return false;
+    *value = ParamValue(id);
     return true;
 }
 
 bool PlayerPlugin::ParamsValueToText(clap_id id, double value, char* out, uint32_t size) const
 {
-    if (id != kParamVolume || size == 0) return false;
-    if (value <= kVolumeMinDb + 1e-6)
-        std::snprintf(out, size, "-inf dB");
-    else
-        std::snprintf(out, size, "%.1f dB", value);
+    if (id >= kParamCount || size == 0) return false;
+    std::snprintf(out, size, "%s", FormatParam(id, value).c_str());
     return true;
 }
 
 bool PlayerPlugin::ParamsTextToValue(clap_id id, const char* text, double* value) const
 {
-    if (id != kParamVolume || !text) return false;
-    if (std::strstr(text, "inf"))
-    {
-        *value = kVolumeMinDb;
-        return true;
-    }
-    char* end = nullptr;
-    const double v = std::strtod(text, &end);
-    if (end == text) return false;
-    *value = ClampVolume(v);
+    if (id >= kParamCount || !text) return false;
+    double v = 0;
+    if (!ParseParam(id, text, v)) return false;
+    *value = ClampParam(id, v);
     return true;
 }
 
@@ -453,12 +578,12 @@ void PlayerPlugin::ParamsFlush(const clap_input_events* in, const clap_output_ev
     FlushUiEvents(out);
 }
 
-void PlayerPlugin::PushUiEvent(UiEvent::Type type, double value)
+void PlayerPlugin::PushUiEvent(UiEvent::Type type, clap_id param, double value)
 {
     const uint32_t w = m_uiWrite.load(std::memory_order_relaxed);
     const uint32_t r = m_uiRead.load(std::memory_order_acquire);
     if (w - r >= kUiQueueSize) return; // full: the host is not processing; drop
-    m_uiQueue[w % kUiQueueSize] = UiEvent{type, value};
+    m_uiQueue[w % kUiQueueSize] = UiEvent{type, param, value};
     m_uiWrite.store(w + 1, std::memory_order_release);
 }
 
@@ -478,7 +603,7 @@ void PlayerPlugin::FlushUiEvents(const clap_output_events* out)
             pv.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
             pv.header.type = CLAP_EVENT_PARAM_VALUE;
             pv.header.flags = 0;
-            pv.param_id = kParamVolume;
+            pv.param_id = ev.param;
             pv.cookie = nullptr;
             pv.note_id = -1;
             pv.port_index = -1;
@@ -495,32 +620,42 @@ void PlayerPlugin::FlushUiEvents(const clap_output_events* out)
             g.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
             g.header.type = uint16_t(ev.type == UiEvent::GestureBegin ? CLAP_EVENT_PARAM_GESTURE_BEGIN : CLAP_EVENT_PARAM_GESTURE_END);
             g.header.flags = 0;
-            g.param_id = kParamVolume;
+            g.param_id = ev.param;
             out->try_push(out, &g.header);
         }
     }
     m_uiRead.store(r, std::memory_order_release);
 }
 
-void PlayerPlugin::BeginVolumeGesture()
+void PlayerPlugin::BeginGesture(clap_id id)
 {
-    PushUiEvent(UiEvent::GestureBegin, 0.0);
+    if (id >= kParamCount) return;
+    PushUiEvent(UiEvent::GestureBegin, id, 0.0);
     if (m_hostParams) m_hostParams->request_flush(m_host);
 }
 
-void PlayerPlugin::SetVolumeFromUi(double db)
+void PlayerPlugin::SetParamFromUi(clap_id id, double value)
 {
-    db = ClampVolume(db);
-    m_volumeDb.store(db, std::memory_order_relaxed);
-    PushUiEvent(UiEvent::Value, db);
+    if (id >= kParamCount) return;
+    value = ClampParam(id, value);
+    m_params[id].store(value, std::memory_order_relaxed);
+    PushUiEvent(UiEvent::Value, id, value);
     if (m_hostParams) m_hostParams->request_flush(m_host);
 }
 
-void PlayerPlugin::EndVolumeGesture()
+void PlayerPlugin::EndGesture(clap_id id)
 {
-    PushUiEvent(UiEvent::GestureEnd, 0.0);
+    if (id >= kParamCount) return;
+    PushUiEvent(UiEvent::GestureEnd, id, 0.0);
     if (m_hostParams) m_hostParams->request_flush(m_host);
     MarkDirty();
+}
+
+void PlayerPlugin::ChangeParamFromUi(clap_id id, double value)
+{
+    BeginGesture(id);
+    SetParamFromUi(id, value);
+    EndGesture(id);
 }
 
 // =====================================================================================
@@ -544,7 +679,7 @@ bool PlayerPlugin::StateSave(const clap_ostream* stream)
     PluginState s;
     s.sfzPath = m_engine.RequestedPath();
     s.assetId = m_assetId;
-    s.volumeDb = m_volumeDb.load(std::memory_order_relaxed);
+    for (uint32_t i = 0; i < kParamCount; ++i) s.params.emplace_back(Param(i).key, ParamValue(i));
     const std::string text = SerializeState(s);
     size_t done = 0;
     while (done < text.size())
@@ -570,7 +705,10 @@ bool PlayerPlugin::StateLoad(const clap_istream* stream)
     }
     PluginState s;
     if (!ParseState(text, s)) return false;
-    m_volumeDb.store(ClampVolume(s.volumeDb), std::memory_order_relaxed);
+    // Parameters the state does not mention (older versions) go back to their defaults.
+    for (uint32_t i = 0; i < kParamCount; ++i) m_params[i].store(Param(i).def, std::memory_order_relaxed);
+    for (const auto& [key, value] : s.params)
+        if (const ParamSpec* p = FindParam(key)) m_params[p->id].store(ClampParam(p->id, value), std::memory_order_relaxed);
     m_assetId = s.assetId;
     if (s.sfzPath != m_engine.RequestedPath()) m_engine.RequestLoad(s.sfzPath);
     if (m_hostParams) m_hostParams->rescan(m_host, CLAP_PARAM_RESCAN_VALUES);

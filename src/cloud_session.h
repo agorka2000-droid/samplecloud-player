@@ -12,6 +12,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -56,6 +57,29 @@ public:
         SignedIn,
     };
 
+    /// What the catalog search asks for. Values are taxonomy values ("drums/kick",
+    /// "character:bright", "ambient"); empty = any.
+    struct SearchFilters
+    {
+        std::string q;
+        std::string instrument;
+        std::string character;
+        std::string genre;
+        bool operator==(const SearchFilters& o) const
+        {
+            return q == o.q && instrument == o.instrument && character == o.character && genre == o.genre;
+        }
+        bool operator!=(const SearchFilters& o) const { return !(*this == o); }
+    };
+
+    /// A filter term, in tree order (subterms follow their parent, one level deeper).
+    struct Term
+    {
+        std::string value;
+        std::string label;
+        int depth = 0;
+    };
+
     struct ProgramChoice
     {
         std::string path; ///< UTF-8
@@ -73,7 +97,12 @@ public:
         std::string accountMessage;  ///< last sign-in problem
 
         // catalog search
-        std::string query;
+        SearchFilters filters; ///< of the search shown (or running)
+        std::vector<Term> instrumentTerms, characterTerms, genreTerms; ///< empty until loaded
+        /// Programs per instrument term for the search without its instrument filter, like the
+        /// web keyboard's tree; allCount: all of them. Empty / -1 until counted.
+        std::map<std::string, int64_t> instrumentCounts;
+        int64_t allCount = -1;
         bool searching = false;
         bool searched = false;
         std::vector<samplecloud::Asset> results;
@@ -123,7 +152,7 @@ public:
     void SignIn();
     void CancelSignIn();
     void SignOut();
-    void Search(const std::string& query, bool more);
+    void Search(const SearchFilters& filters, bool more);
     void LoadLibrary();
     /// Gets the program (or pack) into the user's library, downloads it and loads it.
     void Get(const samplecloud::Target& target, const std::string& title, bool acceptTerms = false);

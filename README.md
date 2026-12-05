@@ -29,9 +29,17 @@ in the OS credential store for every instance. Load gets the program into your s
 library, downloads it with hash checks into the local library folder shared with the sample.cloud
 command-line client, and plays it; packs open with a choice of their programs. My library lists
 what you have. The project remembers the asset id, so on a machine without the files the editor
-offers to download them again. The cloud code is the separate
-[samplecloud-cpp](https://github.com/agorka2000-droid/samplecloud-cpp) library. Previews and
-filters are next, see [docs/ROADMAP.md](docs/ROADMAP.md).
+offers to download them again. The catalog has the web keyboard's filters: the instrument
+category tree with counts, character and genre. The cloud code is the separate
+[samplecloud-cpp](https://github.com/agorka2000-droid/samplecloud-cpp) library. Previews are
+next, see [docs/ROADMAP.md](docs/ROADMAP.md).
+
+Sound (Windows editor, every control a host parameter): an on-screen keyboard that shows which
+keys sound, which have a sample of their own and which play a neighbour's sample retuned, velocity
+layers, keyswitches and the keys being played, and plays with the mouse; an amp envelope (the
+instrument's own, or your ADSR for every key and layer); a low, high or band pass filter; chorus,
+delay and reverb; pan, volume and a peak meter. Like the
+[sample.cloud keyboard](https://sample.cloud/keyboard), the effects come after the synth.
 
 ## Build
 

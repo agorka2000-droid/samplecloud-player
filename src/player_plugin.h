@@ -4,6 +4,8 @@
 // Threads (CLAP terms): main thread = host UI thread (gui, state, params info, activate);
 // audio thread = process(); the SfzEngine loader thread loads instruments in the background.
 
+#include "fx_chain.h"
+#include "params.h"
 #include "sfz_engine.h"
 
 #include <clap/clap.h>
@@ -18,15 +20,6 @@ namespace scp
 
 class CloudSession;
 class EditorWindow;
-
-enum ParamId : clap_id
-{
-    kParamVolume = 0,
-};
-
-constexpr double kVolumeMinDb = -60.0;
-constexpr double kVolumeMaxDb = 12.0;
-constexpr double kVolumeDefaultDb = 0.0;
 
 class PlayerPlugin
 {
@@ -46,10 +39,23 @@ public:
     /// Main-thread work the plugin asked for (a finished download to load). clap on_main_thread;
     /// the editor also calls it every frame, since some wrappers serve on_main_thread late.
     void OnMainThread();
-    double VolumeDb() const { return m_volumeDb.load(std::memory_order_relaxed); }
-    void BeginVolumeGesture();
-    void SetVolumeFromUi(double db);
-    void EndVolumeGesture();
+    /// Current value of a parameter (ParamSpec units: dB, -1..1, knob position, choice index).
+    double ParamValue(clap_id id) const { return m_params[id < kParamCount ? id : 0].load(std::memory_order_relaxed); }
+    /// A knob drag: BeginGesture, any number of SetParamFromUi, EndGesture (marks the state dirty).
+    void BeginGesture(clap_id id);
+    void SetParamFromUi(clap_id id, double value);
+    void EndGesture(clap_id id);
+    /// A single change (a switch, a reset): a whole gesture at once.
+    void ChangeParamFromUi(clap_id id, double value);
+
+    /// The on-screen keyboard. velocity 0..1; the notes reach the synth with the next block.
+    void PlayNoteFromUi(int key, float velocity);
+    void StopNoteFromUi(int key);
+    /// Keys held down right now, from the host and from the editor.
+    bool KeyDown(int key) const;
+    /// Peak output levels since the last call (linear), for the meter.
+    void TakePeaks(float& left, float& right);
+
     double GuiScale() const { return m_guiScale; }
 
 private:
@@ -67,10 +73,13 @@ private:
     void HandleEvent(const clap_event_header* hdr, bool synthLocked);
     void HandleMidi(uint32_t time, const uint8_t data[3]);
     void FlushUiEvents(const clap_output_events* out);
-    void ApplyVolume(double db);
+    void DrainUiNotes();
+    void SetKeyDown(int key, bool down);
+    void ApplyEnvelope();
+    FxSettings CurrentFx() const;
 
     // params
-    uint32_t ParamsCount() const { return 1; }
+    uint32_t ParamsCount() const { return kParamCount; }
     bool ParamsGetInfo(uint32_t index, clap_param_info* info) const;
     bool ParamsGetValue(clap_id id, double* value) const;
     bool ParamsValueToText(clap_id id, double value, char* out, uint32_t size) const;
@@ -102,8 +111,11 @@ private:
     const clap_host_state* m_hostState = nullptr;
 
     SfzEngine m_engine;
-    std::atomic<double> m_volumeDb{kVolumeDefaultDb};
-    double m_appliedVolumeDb = 1e9; ///< audio thread: last value given to sfizz
+    std::array<std::atomic<double>, kParamCount> m_params;
+    FxChain m_fx;                       ///< audio thread (Prepare: activate)
+    std::array<float, 5> m_appliedEnvelope{{-1, -1, -1, -1, -1}}; ///< audio thread: last given to sfizz
+    std::atomic<uint64_t> m_keysDown[2] = {{0}, {0}}; ///< written by the audio thread
+    std::atomic<float> m_peak[2] = {{0.0f}, {0.0f}};
     std::atomic<bool> m_offline{false};
     bool m_freewheeling = false;     ///< audio thread
     bool m_active = false;
@@ -113,12 +125,23 @@ private:
     struct UiEvent
     {
         enum Type : uint8_t { GestureBegin, Value, GestureEnd } type;
+        clap_id param;
         double value;
     };
-    static constexpr uint32_t kUiQueueSize = 256;
+    static constexpr uint32_t kUiQueueSize = 512;
     std::array<UiEvent, kUiQueueSize> m_uiQueue{};
     std::atomic<uint32_t> m_uiWrite{0}, m_uiRead{0};
-    void PushUiEvent(UiEvent::Type type, double value);
+    void PushUiEvent(UiEvent::Type type, clap_id param, double value);
+
+    // Notes from the on-screen keyboard (single producer: main thread; consumer: audio thread).
+    struct UiNote
+    {
+        uint8_t key;
+        float velocity; ///< 0 = note off
+    };
+    static constexpr uint32_t kNoteQueueSize = 256;
+    std::array<UiNote, kNoteQueueSize> m_noteQueue{};
+    std::atomic<uint32_t> m_noteWrite{0}, m_noteRead{0};
 
     std::string m_assetId; ///< main thread
     std::unique_ptr<CloudSession> m_cloud;

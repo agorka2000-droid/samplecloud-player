@@ -26,6 +26,7 @@ binary releases must carry their license texts.
 | spline | `external/sfizz/src/external/spline` | BSD 3-Clause |
 | hiir | `external/sfizz/src/external/hiir` | WTFPL |
 | Faust RBJ filters | `external/sfizz/src/sfizz/dsp/filters/rbj_filters.dsp` | LGPL with the FAUST exception (the generated C++ that is compiled is free of it) |
+| Freeverb (algorithm and tuning, by Jezar at Dreampoint), written anew for the reverb | `src/fx_chain.cpp` | public domain |
 | [clap-wrapper](https://github.com/free-audio/clap-wrapper) | fetched by CMake | MIT |
 | [CLAP SDK](https://github.com/free-audio/clap) | fetched by clap-wrapper | MIT |
 | [VST 3 SDK](https://github.com/steinbergmedia/vst3sdk) 3.8 | fetched by clap-wrapper | MIT |

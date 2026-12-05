@@ -5,10 +5,13 @@
 // Every such call takes RenderMutex() in full; the audio thread only try-locks it and outputs
 // silence for blocks in which the loader holds it.
 
+#include "key_map.h"
+
 #include <sfizz.hpp>
 
 #include <atomic>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -35,6 +38,7 @@ public:
         size_t preloadedSamples = 0;
         std::vector<std::string> unknownOpcodes;
         std::vector<std::pair<int, std::string>> keyLabels;
+        std::shared_ptr<const KeyMap> keyMap; ///< set when status == Ready
     };
 
     SfzEngine();

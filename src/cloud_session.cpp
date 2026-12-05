@@ -230,25 +230,63 @@ void CloudSession::SignOut()
     });
 }
 
-void CloudSession::Search(const std::string& query, bool more)
+void CloudSession::Search(const SearchFilters& filters, bool more)
 {
     std::string cursor;
+    bool needTaxonomy = false;
     Update([&](View& v) {
         if (more) cursor = v.nextCursor;
-        v.query = query;
+        v.filters = filters;
         v.searching = true;
         v.searchError.clear();
+        needTaxonomy = v.instrumentTerms.empty();
     });
-    m_searchJobs.Post([this, query, more, cursor] {
+    m_searchJobs.Post([this, filters, more, cursor, needTaxonomy] {
+        // The filter vocabulary, once (a failure leaves the lists empty: plain search still works).
+        if (needTaxonomy)
+            if (auto tx = m_client->GetTaxonomy("en"))
+            {
+                auto terms = [&](const char* slug) {
+                    std::vector<Term> out;
+                    for (const auto& f : *tx)
+                        if (f.slug == slug)
+                            for (const auto& t : f.terms) out.push_back({t.value, t.label, t.depth});
+                    return out;
+                };
+                auto inst = terms("instrument"), character = terms("character"), genre = terms("genre");
+                Update([&](View& v) {
+                    v.instrumentTerms = std::move(inst);
+                    v.characterTerms = std::move(character);
+                    v.genreTerms = std::move(genre);
+                });
+            }
+
         sc::AssetQuery q;
-        q.q = query;
+        q.q = filters.q;
         q.kind = "program";
-        q.sort = query.empty() ? "popular" : "";
+        if (!filters.instrument.empty()) q.instruments = {filters.instrument};
+        if (!filters.character.empty()) q.attributes = {filters.character};
+        if (!filters.genre.empty()) q.genres = {filters.genre};
+        // inside a category A to Z, like a sampler's browser; the whole catalog, most popular first
+        q.sort = !filters.q.empty() ? "" : (filters.instrument.empty() ? "popular" : "title");
         q.limit = 50;
         q.cursor = cursor;
+        // The tree counts what the other filters leave, whatever category is open: with a category
+        // open that takes a second request.
+        q.includeFacets = !more && filters.instrument.empty();
         auto page = m_client->SearchAssets(q);
+        std::optional<sc::Result<sc::Page<sc::Asset>>> counts;
+        if (!more && !filters.instrument.empty() && page)
+        {
+            sc::AssetQuery c = q;
+            c.instruments.clear();
+            c.includeFacets = true;
+            c.limit = 1;
+            c.cursor.clear();
+            counts = m_client->SearchAssets(c);
+        }
         Update([&](View& v) {
-            if (v.query != query) return; // a newer search is on its way
+            if (v.filters != filters) return; // a newer search is on its way
             v.searching = false;
             v.searched = true;
             if (!page)
@@ -261,6 +299,13 @@ void CloudSession::Search(const std::string& query, bool more)
             v.hasMore = page->hasMore && !page->nextCursor.empty();
             v.nextCursor = page->nextCursor;
             v.total = page->total ? *page->total : -1;
+            const sc::Page<sc::Asset>* withFacets = counts ? (*counts ? &**counts : nullptr) : (more ? nullptr : &*page);
+            if (withFacets)
+            {
+                const auto it = withFacets->facets.find("instrument");
+                v.instrumentCounts = it != withFacets->facets.end() ? it->second : std::map<std::string, int64_t>{};
+                v.allCount = withFacets->total ? *withFacets->total : -1;
+            }
         });
     });
 }
