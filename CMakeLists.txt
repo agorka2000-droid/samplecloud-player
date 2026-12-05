@@ -1,0 +1,141 @@
+# SampleCloud Player: the sample.cloud instrument plugin. Plays SFZ programs with sfizz.
+# Native CLAP; VST3 (and AUv2 on macOS) through clap-wrapper.
+#
+# Targets:
+#   SampleCloudPlayer-impl   static library with the whole plugin (CLAP API)
+#   SampleCloudPlayer_clap   SampleCloud Player.clap
+#   SampleCloudPlayer_vst3   SampleCloud Player.vst3
+#   scp_test_host            renders notes through the built .clap into a WAV (ctest: scp_render)
+
+cmake_minimum_required(VERSION 3.21)
+# std::filesystem needs macOS 10.15.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
+project(SampleCloudPlayer VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+# Static MSVC runtime: the plugin needs no VC++ redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+if(APPLE)
+    enable_language(OBJC OBJCXX)
+endif()
+
+include(cmake/Dependencies.cmake)
+
+set(SCP_VERSION ${PROJECT_VERSION})
+set(SCP_NAME "SampleCloud Player")
+set(SCP_ID "cloud.sample.player")
+set(SCP_VENDOR "sample.cloud")
+set(SCP_AUTHOR "Oleg Sharonov")
+set(SCP_URL "https://sample.cloud")
+string(TIMESTAMP SCP_YEAR "%Y")
+
+configure_file(src/plugin_info.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/plugin_info.h @ONLY)
+file(READ ${SCP_SFIZZ_DIR}/LICENSE SFIZZ_LICENSE_TEXT)
+configure_file(src/third_party_notices.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/third_party_notices.h @ONLY)
+
+function(scp_set_warnings target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /wd4100)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    endif()
+endfunction()
+
+set(SCP_SOURCES
+    src/editor_platform.h
+    src/editor_ui.cpp
+    src/editor_ui.h
+    src/editor_window.h
+    src/player_plugin.cpp
+    src/player_plugin.h
+    src/plugin_entry.cpp
+    src/plugin_entry.h
+    src/plugin_state.cpp
+    src/plugin_state.h
+    src/sfz_engine.cpp
+    src/sfz_engine.h
+    src/plugin_info.h.in
+    src/third_party_notices.h.in
+)
+
+if(WIN32)
+    list(APPEND SCP_SOURCES
+        src/win32/editor_platform_win32.cpp
+        src/win32/editor_window_win32.cpp)
+else()
+    # Planned: src/mac/editor_window_mac.mm (NSView child + Metal), src/mac/editor_platform_mac.mm
+    # (NSOpenPanel, NSWorkspace); src/linux/editor_window_x11.cpp (X11 child + OpenGL3),
+    # src/linux/editor_platform_linux.cpp (xdg-desktop-portal / zenity, xdg-open).
+    message(STATUS "SampleCloud Player: no editor on this platform yet - building without a GUI")
+    list(REMOVE_ITEM SCP_SOURCES src/editor_ui.cpp)
+    list(APPEND SCP_SOURCES src/editor_window_none.cpp)
+endif()
+
+add_library(SampleCloudPlayer-impl STATIC ${SCP_SOURCES})
+target_include_directories(SampleCloudPlayer-impl PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
+target_link_libraries(SampleCloudPlayer-impl
+    PUBLIC clap clap-wrapper-extensions
+    PRIVATE sfizz::sfizz)
+if(WIN32)
+    target_link_libraries(SampleCloudPlayer-impl PRIVATE scp_imgui ole32 shell32 uuid)
+    target_compile_definitions(SampleCloudPlayer-impl PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+scp_set_warnings(SampleCloudPlayer-impl)
+set_target_properties(SampleCloudPlayer-impl PROPERTIES FOLDER plugin)
+
+set(SCP_FORMATS CLAP VST3)
+if(APPLE)
+    list(APPEND SCP_FORMATS AUV2)
+endif()
+
+make_clapfirst_plugins(
+    TARGET_NAME SampleCloudPlayer
+    IMPL_TARGET SampleCloudPlayer-impl
+    OUTPUT_NAME "${SCP_NAME}"
+    ENTRY_SOURCE src/clap_entry.cpp
+    BUNDLE_IDENTIFIER "${SCP_ID}"
+    BUNDLE_VERSION "${SCP_VERSION}"
+    COPY_AFTER_BUILD FALSE
+    WINDOWS_FOLDER_VST3 TRUE # VST3 3.7 bundle layout; the Steinberg validator rejects single-file .vst3
+    PLUGIN_FORMATS ${SCP_FORMATS}
+    ASSET_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins"
+    AUV2_MANUFACTURER_NAME "sample.cloud"
+    AUV2_MANUFACTURER_CODE "SmCl"
+    AUV2_SUBTYPE_CODE "ScPl"
+    AUV2_INSTRUMENT_TYPE "aumu"
+)
+foreach(t SampleCloudPlayer_clap SampleCloudPlayer_vst3 SampleCloudPlayer_auv2 SampleCloudPlayer_all)
+    if(TARGET ${t})
+        set_target_properties(${t} PROPERTIES FOLDER plugin)
+    endif()
+endforeach()
+if(MSVC)
+    set_property(DIRECTORY ${PROJECT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT scp_test_host)
+endif()
+
+# --- test host ---
+option(SCP_BUILD_TESTS "Build scp_test_host and register the ctest" ON)
+if(SCP_BUILD_TESTS)
+    enable_testing()
+    add_executable(scp_test_host tools/scp_test_host.cpp)
+    target_link_libraries(scp_test_host PRIVATE clap)
+    if(WIN32)
+        target_link_libraries(scp_test_host PRIVATE shell32)
+    else()
+        target_link_libraries(scp_test_host PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    scp_set_warnings(scp_test_host)
+    set_target_properties(scp_test_host PROPERTIES FOLDER tools)
+    add_dependencies(scp_test_host SampleCloudPlayer_clap)
+    if(APPLE)
+        # The .clap is a bundle: hand the host the bundle path, not the inner binary.
+        set(SCP_CLAP_PATH "$<TARGET_BUNDLE_DIR:SampleCloudPlayer_clap>")
+    else()
+        set(SCP_CLAP_PATH "$<TARGET_FILE:SampleCloudPlayer_clap>")
+    endif()
+    add_test(NAME scp_render
+        COMMAND scp_test_host "${SCP_CLAP_PATH}" --out "${CMAKE_BINARY_DIR}/scp_test_render.wav"
+        WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+endif()

@@ -1,0 +1,139 @@
+#include "sfz_engine.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <system_error>
+
+namespace scp
+{
+
+SfzEngine::SfzEngine()
+{
+    m_thread = std::thread([this] { LoaderThread(); });
+}
+
+SfzEngine::~SfzEngine()
+{
+    {
+        std::lock_guard<std::mutex> lk(m_queueMutex);
+        m_quit = true;
+    }
+    m_queueCv.notify_all();
+    if (m_thread.joinable()) m_thread.join();
+}
+
+void SfzEngine::Configure(double sampleRate, uint32_t maxFrames)
+{
+    std::lock_guard<std::mutex> lk(m_renderMutex);
+    m_synth.setSampleRate(float(sampleRate));
+    m_synth.setSamplesPerBlock(int(std::max<uint32_t>(maxFrames, 1)));
+}
+
+void SfzEngine::RequestLoad(const std::string& utf8Path)
+{
+    {
+        std::lock_guard<std::mutex> lk(m_infoMutex);
+        m_requestedPath = utf8Path;
+        m_info.path = utf8Path;
+        m_info.status = utf8Path.empty() ? Status::Empty : Status::Loading;
+        m_info.error.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_queueMutex);
+        m_pendingPath = utf8Path;
+        m_hasRequest = true;
+        m_busy.store(true, std::memory_order_release);
+    }
+    m_queueCv.notify_all();
+}
+
+void SfzEngine::WaitIdle()
+{
+    std::unique_lock<std::mutex> lk(m_queueMutex);
+    m_idleCv.wait(lk, [this] { return !m_busy.load(std::memory_order_acquire); });
+}
+
+SfzEngine::Info SfzEngine::GetInfo() const
+{
+    std::lock_guard<std::mutex> lk(m_infoMutex);
+    return m_info;
+}
+
+std::string SfzEngine::RequestedPath() const
+{
+    std::lock_guard<std::mutex> lk(m_infoMutex);
+    return m_requestedPath;
+}
+
+void SfzEngine::LoaderThread()
+{
+    std::unique_lock<std::mutex> lk(m_queueMutex);
+    for (;;)
+    {
+        m_queueCv.wait(lk, [this] { return m_quit || m_hasRequest; });
+        if (m_quit) break;
+        const std::string path = m_pendingPath;
+        m_hasRequest = false;
+        lk.unlock();
+        DoLoad(path);
+        lk.lock();
+        if (!m_hasRequest)
+        {
+            m_busy.store(false, std::memory_order_release);
+            m_idleCv.notify_all();
+        }
+    }
+    m_busy.store(false, std::memory_order_release);
+    m_idleCv.notify_all();
+}
+
+void SfzEngine::DoLoad(const std::string& path)
+{
+    Info info;
+    info.path = path;
+
+    if (path.empty())
+    {
+        std::lock_guard<std::mutex> render(m_renderMutex);
+        m_synth.loadSfzString("empty.sfz", "");
+        info.status = Status::Empty;
+    }
+    else
+    {
+        std::error_code ec;
+#if defined(__cpp_char8_t)
+        const std::filesystem::path fsPath(reinterpret_cast<const char8_t*>(path.c_str()));
+#else
+        const std::filesystem::path fsPath = std::filesystem::u8path(path);
+#endif
+        if (!std::filesystem::is_regular_file(fsPath, ec))
+        {
+            info.status = Status::Failed;
+            info.error = "File not found";
+        }
+        else
+        {
+            std::lock_guard<std::mutex> render(m_renderMutex);
+            const bool ok = m_synth.loadSfzFile(path);
+            info.regions = m_synth.getNumRegions();
+            info.groups = m_synth.getNumGroups();
+            info.masters = m_synth.getNumMasters();
+            info.curves = m_synth.getNumCurves();
+            info.preloadedSamples = m_synth.getNumPreloadedSamples();
+            info.unknownOpcodes = m_synth.getUnknownOpcodes();
+            for (const auto& kl : m_synth.getKeyLabels()) info.keyLabels.emplace_back(int(kl.first), kl.second);
+            if (ok && info.regions > 0)
+                info.status = Status::Ready;
+            else
+            {
+                info.status = Status::Failed;
+                info.error = "No playable regions in this file";
+            }
+        }
+    }
+
+    std::lock_guard<std::mutex> lk(m_infoMutex);
+    if (m_requestedPath == path) m_info = std::move(info); // ignore results of superseded requests
+}
+
+} // namespace scp

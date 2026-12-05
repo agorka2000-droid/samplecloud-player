@@ -1,0 +1,105 @@
+#include "../editor_platform.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+
+namespace fs = std::filesystem;
+
+namespace scp::platform
+{
+
+namespace
+{
+std::wstring Utf8ToWide(const std::string& s)
+{
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
+    std::wstring w(size_t(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), n);
+    return w;
+}
+
+std::string WideToUtf8(const wchar_t* w)
+{
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) return {};
+    std::string s(size_t(n - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+fs::path KnownFolder(REFKNOWNFOLDERID id)
+{
+    PWSTR p = nullptr;
+    fs::path out;
+    if (SUCCEEDED(SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, nullptr, &p))) out = p;
+    CoTaskMemFree(p);
+    return out;
+}
+} // namespace
+
+std::optional<std::string> PickSfzFile(void* nativeParent, const std::string& initialUtf8Path)
+{
+    // The host's UI thread is normally STA already; initialize COM only if it is not.
+    const HRESULT coInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    std::optional<std::string> result;
+
+    IFileOpenDialog* dlg = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))))
+    {
+        const COMDLG_FILTERSPEC filters[] = {{L"SFZ instruments (*.sfz)", L"*.sfz"}, {L"All files (*.*)", L"*.*"}};
+        dlg->SetFileTypes(UINT(std::size(filters)), filters);
+        dlg->SetTitle(L"Open SFZ instrument");
+        DWORD opts = 0;
+        dlg->GetOptions(&opts);
+        dlg->SetOptions(opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
+
+        if (!initialUtf8Path.empty())
+        {
+            const fs::path folder = fs::path(Utf8ToWide(initialUtf8Path)).parent_path();
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(SHCreateItemFromParsingName(folder.c_str(), nullptr, IID_PPV_ARGS(&item))))
+            {
+                dlg->SetFolder(item);
+                item->Release();
+            }
+        }
+
+        if (SUCCEEDED(dlg->Show(static_cast<HWND>(nativeParent))))
+        {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dlg->GetResult(&item)))
+            {
+                PWSTR path = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
+                {
+                    result = WideToUtf8(path);
+                    CoTaskMemFree(path);
+                }
+                item->Release();
+            }
+        }
+        dlg->Release();
+    }
+
+    if (SUCCEEDED(coInit)) CoUninitialize();
+    return result;
+}
+
+std::vector<fs::path> UIFontFiles()
+{
+    const fs::path fonts = KnownFolder(FOLDERID_Fonts);
+    return {fonts / L"segoeui.ttf", fonts / L"seguisb.ttf"};
+}
+
+void OpenUrl(const char* url) { ShellExecuteW(nullptr, L"open", Utf8ToWide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
+
+} // namespace scp::platform

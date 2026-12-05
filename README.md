@@ -1,0 +1,80 @@
+# SampleCloud Player
+
+An open-source sampler plugin (CLAP and VST3; AU planned) that plays SFZ instruments, from disk
+today and soon straight from the [sample.cloud](https://sample.cloud) catalog of free and
+Creative Commons instruments.
+
+The engine is [sfizz](https://github.com/sfztools/sfizz) (BSD 2-Clause), maintained here as a
+[fork](https://github.com/agorka2000-droid/sfizz/tree/samplecloud) since upstream was archived.
+The plugin is native CLAP, wrapped to VST3 with
+[clap-wrapper](https://github.com/free-audio/clap-wrapper); the UI is
+[Dear ImGui](https://github.com/ocornut/imgui).
+
+## Status
+
+| | |
+|---|---|
+| Windows | CLAP + VST3 with editor |
+| macOS | builds CLAP, VST3 and AUv2 without an editor yet |
+| Linux | builds CLAP and VST3 without an editor yet |
+
+What works (milestone 1): open a local `.sfz` (button or drag and drop), see what was loaded and
+which opcodes are not supported, automatable Volume, CLAP notes or raw MIDI (notes, CC, pitch
+bend, aftertouch, program change), the instrument path saved with the project. Loading runs in
+the background; offline bounces wait for it, so renders never start silent.
+
+Next (milestone 2): sign in to sample.cloud, browse and search the catalog, download programs into
+a local library and play them. See [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Build
+
+Needs CMake 3.21+ and a C++17 compiler (Visual Studio 2022 on Windows, Xcode command line tools on
+macOS, GCC or Clang on Linux). The first configure downloads clap-wrapper, the CLAP SDK, the VST3
+SDK and Dear ImGui into the build folder.
+
+```sh
+git clone --recurse-submodules https://github.com/agorka2000-droid/samplecloud-player.git
+cd samplecloud-player
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release
+```
+
+Already cloned without submodules: `git submodule update --init --recursive`.
+
+The plugins land in `build/plugins/`: on Windows `CLAP/Release/SampleCloud Player.clap` and the
+bundle `VST3/SampleCloud Player.vst3`. Copy them to `%COMMONPROGRAMFILES%\CLAP` and
+`%COMMONPROGRAMFILES%\VST3` (macOS: `~/Library/Audio/Plug-Ins/CLAP` and `.../VST3`; Linux:
+`~/.clap` and `~/.vst3`).
+
+## Testing without a DAW
+
+`scp_test_host` loads the built `.clap` the way a host does:
+
+```sh
+scp_test_host "build/plugins/CLAP/Release/SampleCloud Player.clap" --out render.wav [--sfz file.sfz] [--gui 5 --screenshot gui.bmp]
+```
+
+Without `--sfz` it writes a small test instrument. It loads the instrument through the plugin's
+saved state, renders a few notes offline into `render.wav`, and checks that they are audible,
+that the Volume parameter mutes, and that the state round-trips. `ctest` runs it as `scp_render`.
+The VST3 build passes Steinberg's validator (build it from the VST3 SDK in
+`build/cpm/vst3sdk` with `SMTG_ENABLE_VST3_HOSTING_EXAMPLES=ON`).
+
+## Layout
+
+```
+src/                 plugin (CLAP API), sfizz engine wrapper, state, ImGui editor
+src/win32/           Windows editor window (child HWND + Direct3D 11) and OS services
+tools/scp_test_host  command-line host used by the tests
+external/sfizz       sfizz fork (submodule, branch samplecloud)
+cmake/               dependencies
+docs/ROADMAP.md      plan
+```
+
+## License
+
+MIT, see [LICENSE](LICENSE). Third-party code keeps its own licenses, listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); all of them are permissive. The names
+"sample.cloud" and "SampleCloud" and their logos are not covered by the license, see
+[TRADEMARKS.md](TRADEMARKS.md).

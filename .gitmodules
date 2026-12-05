@@ -1,0 +1,4 @@
+[submodule "external/sfizz"]
+	path = external/sfizz
+	url = https://github.com/agorka2000-droid/sfizz.git
+	branch = samplecloud

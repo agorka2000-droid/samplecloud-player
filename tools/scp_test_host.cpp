@@ -1,0 +1,556 @@
+// scp_test_host: loads the built SampleCloud Player .clap like a DAW would, without a DAW.
+//
+//   scp_test_host <plugin.clap> [--sfz file.sfz] [--out render.wav] [--gui seconds [--screenshot gui.bmp]]
+//
+// Without --sfz it writes a small test instrument (a decaying sine, one region) next to the WAV.
+// It loads the SFZ through the plugin's CLAP state (like a saved project), renders a few notes
+// offline, writes a 24-bit WAV, checks that the notes are audible and that the Volume parameter
+// mutes the output, and checks that saving the state returns the SFZ path. With --gui it also opens
+// the editor in a window for the given number of seconds.
+//
+// Exit code 0 = all checks passed.
+
+#define _USE_MATH_DEFINES // M_PI on MSVC
+#include <clap/clap.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#else
+#include <dlfcn.h>
+#endif
+
+namespace fs = std::filesystem;
+using SizeInt = std::ptrdiff_t;
+
+/// Planar stereo buffer.
+struct StereoBuffer
+{
+    std::vector<float> left, right;
+    explicit StereoBuffer(SizeInt frames) : left(size_t(frames), 0.0f), right(size_t(frames), 0.0f) {}
+};
+
+/// Writes PCM WAV (16 or 24 bit) from planar float channels.
+bool WriteWav(const fs::path& file, const std::vector<const std::vector<float>*>& chans, int sampleRate, int bits)
+{
+    const uint16_t nch = uint16_t(chans.size());
+    const uint32_t frames = uint32_t(chans.empty() ? 0 : chans[0]->size());
+    const uint16_t bytes = uint16_t(bits / 8);
+    const uint32_t dataSize = frames * nch * bytes;
+    std::ofstream f(file, std::ios::binary);
+    auto put = [&](uint32_t v, int n) {
+        for (int i = 0; i < n; ++i) f.put(char((v >> (8 * i)) & 0xFF));
+    };
+    f.write("RIFF", 4);
+    put(36 + dataSize, 4);
+    f.write("WAVEfmt ", 8);
+    put(16, 4);
+    put(1, 2); // PCM
+    put(nch, 2);
+    put(uint32_t(sampleRate), 4);
+    put(uint32_t(sampleRate) * nch * bytes, 4);
+    put(uint32_t(nch * bytes), 2);
+    put(uint32_t(bits), 2);
+    f.write("data", 4);
+    put(dataSize, 4);
+    const double scale = bits == 16 ? 32767.0 : 8388607.0;
+    for (uint32_t i = 0; i < frames; ++i)
+        for (uint16_t c = 0; c < nch; ++c)
+        {
+            const double v = std::clamp(double((*chans[c])[i]), -1.0, 1.0);
+            put(uint32_t(int32_t(std::lrint(v * scale))), bytes);
+        }
+    return f.good();
+}
+
+namespace
+{
+
+constexpr double kSampleRate = 48000.0;
+constexpr uint32_t kBlock = 512;
+
+int g_failures = 0;
+void Check(bool ok, const char* what)
+{
+    std::printf("[%s] %s\n", ok ? " OK " : "FAIL", what);
+    if (!ok) ++g_failures;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Minimal host
+// ---------------------------------------------------------------------------------------------
+
+int g_flushRequests = 0, g_dirtyMarks = 0, g_rescans = 0;
+
+const clap_host_params kHostParams = {
+    [](const clap_host_t*, clap_param_rescan_flags) { ++g_rescans; },
+    [](const clap_host_t*, clap_id, clap_param_clear_flags) {},
+    [](const clap_host_t*) { ++g_flushRequests; },
+};
+const clap_host_state kHostState = {[](const clap_host_t*) { ++g_dirtyMarks; }};
+
+const clap_host kHost = {
+    CLAP_VERSION_INIT,
+    nullptr,
+    "scp_test_host",
+    "sample.cloud",
+    "",
+    "1.0",
+    [](const clap_host_t*, const char* id) -> const void* {
+        if (!std::strcmp(id, CLAP_EXT_PARAMS)) return &kHostParams;
+        if (!std::strcmp(id, CLAP_EXT_STATE)) return &kHostState;
+        return nullptr;
+    },
+    [](const clap_host_t*) {},
+    [](const clap_host_t*) {},
+    [](const clap_host_t*) {},
+};
+
+struct EventList
+{
+    std::vector<std::vector<uint8_t>> storage;
+    clap_input_events in{this, &EventList::Size, &EventList::Get};
+
+    void Add(const clap_event_header* e)
+    {
+        const auto* p = reinterpret_cast<const uint8_t*>(e);
+        storage.emplace_back(p, p + e->size);
+    }
+    void Clear() { storage.clear(); }
+    static uint32_t Size(const clap_input_events* l) { return uint32_t(static_cast<EventList*>(l->ctx)->storage.size()); }
+    static const clap_event_header* Get(const clap_input_events* l, uint32_t i)
+    {
+        return reinterpret_cast<const clap_event_header*>(static_cast<EventList*>(l->ctx)->storage[i].data());
+    }
+};
+
+int g_outEvents = 0;
+const clap_output_events kOutEvents = {nullptr, [](const clap_output_events*, const clap_event_header*) {
+                                           ++g_outEvents;
+                                           return true;
+                                       }};
+
+clap_event_note MakeNote(uint16_t type, uint32_t time, int16_t key, double velocity)
+{
+    clap_event_note n{};
+    n.header.size = sizeof(n);
+    n.header.time = time;
+    n.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+    n.header.type = type;
+    n.note_id = -1;
+    n.port_index = 0;
+    n.channel = 0;
+    n.key = key;
+    n.velocity = velocity;
+    return n;
+}
+
+clap_event_param_value MakeParam(clap_id id, double value)
+{
+    clap_event_param_value p{};
+    p.header.size = sizeof(p);
+    p.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+    p.header.type = CLAP_EVENT_PARAM_VALUE;
+    p.param_id = id;
+    p.note_id = -1;
+    p.port_index = -1;
+    p.channel = -1;
+    p.key = -1;
+    p.value = value;
+    return p;
+}
+
+struct MemStream
+{
+    std::string data;
+    size_t pos = 0;
+    clap_ostream out{this, [](const clap_ostream* s, const void* buf, uint64_t size) -> int64_t {
+                         static_cast<MemStream*>(s->ctx)->data.append(static_cast<const char*>(buf), size_t(size));
+                         return int64_t(size);
+                     }};
+    clap_istream in{this, [](const clap_istream* s, void* buf, uint64_t size) -> int64_t {
+                        auto* m = static_cast<MemStream*>(s->ctx);
+                        const size_t n = std::min<size_t>(size_t(size), m->data.size() - m->pos);
+                        std::memcpy(buf, m->data.data() + m->pos, n);
+                        m->pos += n;
+                        return int64_t(n);
+                    }};
+};
+
+// ---------------------------------------------------------------------------------------------
+// Module loading
+// ---------------------------------------------------------------------------------------------
+
+struct Module
+{
+    void* handle = nullptr;
+    const clap_plugin_entry* entry = nullptr;
+
+    bool Load(const fs::path& path)
+    {
+#if defined(_WIN32)
+        HMODULE h = LoadLibraryW(path.c_str());
+        handle = h;
+        if (h) entry = reinterpret_cast<const clap_plugin_entry*>(GetProcAddress(h, "clap_entry"));
+#elif defined(__APPLE__)
+        // A .clap is a bundle on macOS: Contents/MacOS/<name>
+        const fs::path bin = path / "Contents" / "MacOS" / path.stem();
+        handle = dlopen(bin.c_str(), RTLD_LOCAL | RTLD_NOW);
+        if (handle) entry = static_cast<const clap_plugin_entry*>(dlsym(handle, "clap_entry"));
+#else
+        handle = dlopen(path.c_str(), RTLD_LOCAL | RTLD_NOW);
+        if (handle) entry = static_cast<const clap_plugin_entry*>(dlsym(handle, "clap_entry"));
+#endif
+        return entry != nullptr;
+    }
+
+    void Unload()
+    {
+#if defined(_WIN32)
+        if (handle) FreeLibrary(static_cast<HMODULE>(handle));
+#else
+        if (handle) dlclose(handle);
+#endif
+        handle = nullptr;
+    }
+};
+
+// ---------------------------------------------------------------------------------------------
+// Test instrument
+// ---------------------------------------------------------------------------------------------
+
+fs::path WriteTestInstrument(const fs::path& dir)
+{
+    fs::create_directories(dir / "samples");
+    std::vector<float> s(size_t(kSampleRate * 2));
+    for (size_t i = 0; i < s.size(); ++i)
+    {
+        const double t = double(i) / kSampleRate;
+        s[i] = float(0.6 * std::exp(-1.5 * t) * (std::sin(2 * M_PI * 440.0 * t) + 0.3 * std::sin(2 * M_PI * 880.0 * t)));
+    }
+    // A non-ASCII sample name: sfizz must treat paths as UTF-8 on every platform.
+    WriteWav(dir / "samples" / fs::u8path(u8"синус_a4.wav"), {&s}, int(kSampleRate), 16);
+    const fs::path sfz = dir / "test_sine.sfz";
+    std::ofstream f(sfz);
+    f << "// SampleCloud Player test instrument\n"
+         "<control> default_path=samples/\n"
+         "<group> ampeg_release=0.25\n"
+         "<region> sample=" u8"синус_a4.wav" " pitch_keycenter=69 lokey=0 hikey=127\n";
+    return sfz;
+}
+
+#if defined(_WIN32)
+// Saves the window's client area as a 24-bit BMP, copied from the screen (the window is topmost;
+// PrintWindow returns black for the D3D child).
+bool SaveWindowBmp(HWND hwnd, const fs::path& file)
+{
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    const int w = rc.right, h = rc.bottom;
+    if (w <= 0 || h <= 0) return false;
+    POINT origin{0, 0};
+    ClientToScreen(hwnd, &origin);
+    HDC wdc = GetDC(nullptr);
+    HDC mdc = CreateCompatibleDC(wdc);
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = h; // bottom-up, as BMP files store it
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 24;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(wdc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HGDIOBJ old = SelectObject(mdc, bmp);
+    const bool ok = BitBlt(mdc, 0, 0, w, h, wdc, origin.x, origin.y, SRCCOPY) != 0;
+    GdiFlush();
+    const DWORD stride = DWORD((w * 3 + 3) & ~3), imageSize = stride * DWORD(h);
+    BITMAPFILEHEADER fh{};
+    fh.bfType = 0x4D42;
+    fh.bfOffBits = sizeof(fh) + sizeof(bi.bmiHeader);
+    fh.bfSize = fh.bfOffBits + imageSize;
+    std::ofstream f(file, std::ios::binary);
+    f.write(reinterpret_cast<const char*>(&fh), sizeof(fh));
+    f.write(reinterpret_cast<const char*>(&bi.bmiHeader), sizeof(bi.bmiHeader));
+    f.write(static_cast<const char*>(bits), imageSize);
+    SelectObject(mdc, old);
+    DeleteObject(bmp);
+    DeleteDC(mdc);
+    ReleaseDC(nullptr, wdc);
+    return ok && f.good();
+}
+
+void RunGui(const clap_plugin* plugin, double seconds, const fs::path& screenshot)
+{
+    const auto* gui = static_cast<const clap_plugin_gui*>(plugin->get_extension(plugin, CLAP_EXT_GUI));
+    Check(gui != nullptr, "plugin has a gui extension");
+    if (!gui) return;
+    Check(gui->is_api_supported(plugin, CLAP_WINDOW_API_WIN32, false), "gui supports win32 embedding");
+    Check(gui->create(plugin, CLAP_WINDOW_API_WIN32, false), "gui.create");
+    gui->set_scale(plugin, 1.0);
+    uint32_t w = 0, h = 0;
+    gui->get_size(plugin, &w, &h);
+    Check(w > 0 && h > 0, "gui.get_size");
+
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"scp_test_host_window";
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    RegisterClassW(&wc);
+    RECT rc{0, 0, LONG(w), LONG(h)};
+    AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
+    HWND parent = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"scp_test_host - SampleCloud Player", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 80, 80,
+                                rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, wc.hInstance, nullptr);
+    clap_window win{CLAP_WINDOW_API_WIN32, {nullptr}};
+    win.win32 = parent;
+    Check(gui->set_parent(plugin, &win), "gui.set_parent");
+    gui->show(plugin);
+
+    const auto start = std::chrono::steady_clock::now();
+    const auto end = start + std::chrono::milliseconds(int(seconds * 1000));
+    bool shot = screenshot.empty();
+    while (std::chrono::steady_clock::now() < end && IsWindow(parent))
+    {
+        if (!shot && std::chrono::steady_clock::now() > start + std::chrono::milliseconds(int(seconds * 500)))
+        {
+            shot = true;
+            Check(SaveWindowBmp(parent, screenshot), "gui screenshot saved");
+        }
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    gui->hide(plugin);
+    gui->destroy(plugin);
+    if (IsWindow(parent)) DestroyWindow(parent);
+    Check(true, "gui opened and closed");
+}
+#endif
+
+struct Stats
+{
+    float peak = 0;
+    double rms = 0;
+};
+
+Stats Measure(const StereoBuffer& buf, SizeInt from, SizeInt to)
+{
+    Stats st;
+    double sum = 0;
+    for (SizeInt i = from; i < to; ++i)
+    {
+        const float l = buf.left[size_t(i)], r = buf.right[size_t(i)];
+        st.peak = std::max({st.peak, std::fabs(l), std::fabs(r)});
+        sum += double(l) * l + double(r) * r;
+    }
+    st.rms = to > from ? std::sqrt(sum / double(2 * (to - from))) : 0.0;
+    return st;
+}
+
+} // namespace
+
+/// Command-line arguments as UTF-8 (on Windows argv is in the ANSI code page, which breaks paths
+/// with characters outside it).
+std::vector<std::string> Utf8Args(int argc, char** argv)
+{
+    std::vector<std::string> out;
+#if defined(_WIN32)
+    (void)argv;
+    int n = 0;
+    LPWSTR* wargs = CommandLineToArgvW(GetCommandLineW(), &n);
+    for (int i = 0; i < n; ++i)
+    {
+        const int len = WideCharToMultiByte(CP_UTF8, 0, wargs[i], -1, nullptr, 0, nullptr, nullptr);
+        std::string a(size_t(len > 0 ? len - 1 : 0), '\0');
+        if (len > 1) WideCharToMultiByte(CP_UTF8, 0, wargs[i], -1, a.data(), len, nullptr, nullptr);
+        out.push_back(std::move(a));
+    }
+    LocalFree(wargs);
+#else
+    for (int i = 0; i < argc; ++i) out.emplace_back(argv[i]);
+#endif
+    return out;
+}
+
+int main(int argcRaw, char** argvRaw)
+{
+    const std::vector<std::string> args = Utf8Args(argcRaw, argvRaw);
+    const int argc = int(args.size());
+    auto argv = [&](int i) { return args[size_t(i)].c_str(); };
+    if (argc < 2)
+    {
+        std::printf("usage: scp_test_host <plugin.clap> [--sfz file.sfz] [--out render.wav] [--gui seconds [--screenshot gui.bmp]]\n");
+        return 2;
+    }
+    const fs::path clapPath = fs::u8path(argv(1));
+    fs::path sfzPath, outPath = fs::current_path() / "scp_test_render.wav";
+    double guiSeconds = -1;
+    fs::path screenshot;
+    for (int i = 2; i < argc; ++i)
+    {
+        const std::string a = argv(i);
+        if (a == "--sfz" && i + 1 < argc) sfzPath = fs::u8path(argv(++i));
+        else if (a == "--out" && i + 1 < argc) outPath = fs::u8path(argv(++i));
+        else if (a == "--gui" && i + 1 < argc) guiSeconds = std::atof(argv(++i));
+        else if (a == "--screenshot" && i + 1 < argc) screenshot = fs::u8path(argv(++i));
+    }
+    outPath = fs::absolute(outPath);
+    if (sfzPath.empty()) sfzPath = WriteTestInstrument(outPath.parent_path() / "scp_test_instrument");
+    sfzPath = fs::absolute(sfzPath);
+    std::printf("plugin: %s\nsfz:    %s\nout:    %s\n", clapPath.u8string().c_str(), sfzPath.u8string().c_str(), outPath.u8string().c_str());
+
+    Module mod;
+    Check(mod.Load(clapPath), "load module and find clap_entry");
+    if (!mod.entry) return 1;
+    Check(mod.entry->init(clapPath.u8string().c_str()), "clap_entry.init");
+    const auto* factory = static_cast<const clap_plugin_factory*>(mod.entry->get_factory(CLAP_PLUGIN_FACTORY_ID));
+    Check(factory && factory->get_plugin_count(factory) == 1, "factory has one plugin");
+    if (!factory) return 1;
+    const clap_plugin_descriptor* desc = factory->get_plugin_descriptor(factory, 0);
+    std::printf("descriptor: %s / %s %s by %s\n", desc->id, desc->name, desc->version, desc->vendor);
+
+    const clap_plugin* plugin = factory->create_plugin(factory, &kHost, desc->id);
+    Check(plugin && plugin->init(plugin), "create_plugin + init");
+    if (!plugin) return 1;
+
+    const auto* ports = static_cast<const clap_plugin_audio_ports*>(plugin->get_extension(plugin, CLAP_EXT_AUDIO_PORTS));
+    const auto* notePorts = static_cast<const clap_plugin_note_ports*>(plugin->get_extension(plugin, CLAP_EXT_NOTE_PORTS));
+    const auto* state = static_cast<const clap_plugin_state*>(plugin->get_extension(plugin, CLAP_EXT_STATE));
+    const auto* params = static_cast<const clap_plugin_params*>(plugin->get_extension(plugin, CLAP_EXT_PARAMS));
+    const auto* render = static_cast<const clap_plugin_render*>(plugin->get_extension(plugin, CLAP_EXT_RENDER));
+    Check(ports && ports->count(plugin, false) == 1 && ports->count(plugin, true) == 0, "one audio output port");
+    Check(notePorts && notePorts->count(plugin, true) == 1, "one note input port");
+    Check(state && params && render, "state, params and render extensions");
+    if (!state || !params || !render) return 1;
+
+    clap_param_info pinfo{};
+    Check(params->count(plugin) == 1 && params->get_info(plugin, 0, &pinfo), "Volume parameter info");
+    char text[64] = {};
+    params->value_to_text(plugin, pinfo.id, -6.0, text, sizeof(text));
+    std::printf("param %u '%s' [%g..%g] default %g, -6 -> '%s'\n", pinfo.id, pinfo.name, pinfo.min_value, pinfo.max_value, pinfo.default_value, text);
+
+    // Load the instrument the way a saved project does.
+    render->set(plugin, CLAP_RENDER_OFFLINE);
+    MemStream st;
+    st.data = "SampleCloudPlayer 1\npath=" + sfzPath.u8string() + "\nvolume=0\n";
+    Check(state->load(plugin, &st.in), "state.load with the SFZ path");
+
+    Check(plugin->activate(plugin, kSampleRate, 1, kBlock), "activate");
+    Check(plugin->start_processing(plugin), "start_processing");
+
+    // Score: C4, E4, G4 one after another, then a C major chord; then mute via the parameter.
+    struct NoteEv
+    {
+        double t;
+        bool on;
+        int key;
+    };
+    const std::vector<NoteEv> score = {{0.00, true, 60}, {0.45, false, 60}, {0.50, true, 64}, {0.95, false, 64}, {1.00, true, 67},
+                                       {1.45, false, 67}, {1.60, true, 60}, {1.60, true, 64}, {1.60, true, 67}, {2.60, false, 60},
+                                       {2.60, false, 64}, {2.60, false, 67}, {3.20, true, 69}};
+    const double muteAt = 3.60; // Volume -> minimum (silence) while A4 still sounds
+    const double total = 4.4;
+    const SizeInt frames = SizeInt(total * kSampleRate);
+
+    StereoBuffer out(frames);
+    std::vector<float> l(kBlock), r(kBlock);
+    float* chans[2] = {l.data(), r.data()};
+    clap_audio_buffer outBuf{};
+    outBuf.data32 = chans;
+    outBuf.channel_count = 2;
+
+    EventList events;
+    size_t nextNote = 0;
+    bool muted = false;
+    for (SizeInt pos = 0; pos < frames; pos += kBlock)
+    {
+        const uint32_t n = uint32_t(std::min<SizeInt>(kBlock, frames - pos));
+        events.Clear();
+        for (; nextNote < score.size() && SizeInt(score[nextNote].t * kSampleRate) < pos + n; ++nextNote)
+        {
+            const auto& e = score[nextNote];
+            const uint32_t at = uint32_t(std::max<SizeInt>(0, SizeInt(e.t * kSampleRate) - pos));
+            const clap_event_note note = MakeNote(uint16_t(e.on ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF), at, int16_t(e.key), e.on ? 0.8 : 0.0);
+            events.Add(&note.header);
+        }
+        if (!muted && SizeInt(muteAt * kSampleRate) < pos + n)
+        {
+            muted = true;
+            const clap_event_param_value pv = MakeParam(pinfo.id, pinfo.min_value);
+            events.Add(&pv.header);
+        }
+
+        clap_process pr{};
+        pr.steady_time = pos;
+        pr.frames_count = n;
+        pr.audio_outputs = &outBuf;
+        pr.audio_outputs_count = 1;
+        pr.in_events = &events.in;
+        pr.out_events = &kOutEvents;
+        if (plugin->process(plugin, &pr) != CLAP_PROCESS_CONTINUE)
+        {
+            Check(false, "process returned an error");
+            break;
+        }
+        std::memcpy(out.left.data() + pos, l.data(), n * sizeof(float));
+        std::memcpy(out.right.data() + pos, r.data(), n * sizeof(float));
+    }
+
+    const Stats all = Measure(out, 0, SizeInt(muteAt * kSampleRate));
+    const Stats firstNote = Measure(out, 0, SizeInt(0.4 * kSampleRate));
+    const Stats chord = Measure(out, SizeInt(1.7 * kSampleRate), SizeInt(2.5 * kSampleRate));
+    const Stats afterMute = Measure(out, SizeInt((muteAt + 0.05) * kSampleRate), frames);
+    std::printf("peak %.3f, rms %.4f | first note rms %.4f | chord rms %.4f | after mute peak %.6f\n", all.peak, all.rms, firstNote.rms,
+                chord.rms, afterMute.peak);
+    Check(all.peak > 0.01f, "rendered notes are not silent");
+    Check(firstNote.rms > 0.005, "the first note sounds from sample 0 (state loaded before rendering)");
+    Check(chord.rms > firstNote.rms * 0.9, "the chord is at least as loud as one note");
+    Check(all.peak < 4.0f, "no blow-up");
+    Check(afterMute.peak < 1e-4f, "Volume at minimum mutes the output");
+
+    Check(WriteWav(outPath, {&out.left, &out.right}, int(kSampleRate), 24), "WAV written");
+
+    // State round trip.
+    MemStream saved;
+    Check(state->save(plugin, &saved.out), "state.save");
+    Check(saved.data.find(sfzPath.u8string()) != std::string::npos, "saved state contains the SFZ path");
+    double vol = 0;
+    params->get_value(plugin, pinfo.id, &vol);
+    Check(std::fabs(vol - pinfo.min_value) < 1e-9, "Volume parameter follows the automation event");
+
+    plugin->stop_processing(plugin);
+    plugin->deactivate(plugin);
+
+#if defined(_WIN32)
+    if (guiSeconds >= 0) RunGui(plugin, guiSeconds, screenshot);
+#endif
+
+    plugin->destroy(plugin);
+    mod.entry->deinit();
+    mod.Unload();
+
+    std::printf("%s (%d failure%s)\n", g_failures ? "FAILED" : "PASSED", g_failures, g_failures == 1 ? "" : "s");
+    return g_failures ? 1 : 0;
+}

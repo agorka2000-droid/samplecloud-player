@@ -1,0 +1,83 @@
+# Third-party code of SampleCloud Player.
+#
+#   sfizz         our fork (BSD-2-Clause), git submodule external/sfizz; static target sfizz::sfizz
+#   clap-wrapper  free-audio/clap-wrapper (MIT), fetched at configure time; it downloads the CLAP SDK
+#                 (MIT) and the VST3 SDK (MIT since 3.8) into the build tree
+#   Dear ImGui    ocornut/imgui (MIT), fetched at configure time; target scp_imgui with this OS' backends
+#
+# Offline builds: FETCHCONTENT_SOURCE_DIR_CLAP-WRAPPER / FETCHCONTENT_SOURCE_DIR_IMGUI, CLAP_SDK_ROOT and
+# VST3_SDK_ROOT pointing at local checkouts, and CLAP_WRAPPER_DOWNLOAD_DEPENDENCIES=OFF.
+
+include_guard(GLOBAL)
+include(FetchContent)
+
+# --- sfizz ---
+set(SCP_SFIZZ_DIR "${PROJECT_SOURCE_DIR}/external/sfizz" CACHE PATH "sfizz source tree (the fork)")
+if(NOT EXISTS "${SCP_SFIZZ_DIR}/src/sfizz.hpp")
+    message(FATAL_ERROR "sfizz not found at ${SCP_SFIZZ_DIR}. Run: git submodule update --init --recursive")
+endif()
+set(SFIZZ_JACK OFF CACHE BOOL "" FORCE)
+set(SFIZZ_RENDER OFF CACHE BOOL "" FORCE)
+set(SFIZZ_SHARED OFF CACHE BOOL "" FORCE)
+set(SFIZZ_TESTS OFF CACHE BOOL "" FORCE)
+set(SFIZZ_BENCHMARKS OFF CACHE BOOL "" FORCE)
+set(SFIZZ_DEMOS OFF CACHE BOOL "" FORCE)
+set(SFIZZ_DEVTOOLS OFF CACHE BOOL "" FORCE)
+set(SFIZZ_USE_SNDFILE OFF CACHE BOOL "" FORCE)
+set(SFIZZ_GIT_SUBMODULE_CHECK OFF CACHE BOOL "" FORCE)
+set(ABSL_PROPAGATE_CXX_STD ON CACHE BOOL "" FORCE)
+# WavPack's MASM decoder: plain C is fast enough here, and the MSBuild MASM customization is not
+# available on every Visual Studio install.
+set(WAVPACK_ENABLE_ASM OFF CACHE BOOL "" FORCE)
+add_subdirectory("${SCP_SFIZZ_DIR}" "${CMAKE_BINARY_DIR}/external/sfizz" EXCLUDE_FROM_ALL)
+
+function(scp_set_folder_recursive dir folder)
+    get_property(targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(t ${targets})
+        get_target_property(type ${t} TYPE)
+        if(NOT type STREQUAL "INTERFACE_LIBRARY")
+            set_target_properties(${t} PROPERTIES FOLDER "${folder}")
+        endif()
+    endforeach()
+    get_property(subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+    foreach(s ${subdirs})
+        scp_set_folder_recursive("${s}" "${folder}")
+    endforeach()
+endfunction()
+scp_set_folder_recursive("${SCP_SFIZZ_DIR}" "external/sfizz")
+
+# --- clap-wrapper (+ CLAP SDK, VST3 SDK) ---
+set(CLAP_WRAPPER_DOWNLOAD_DEPENDENCIES ON CACHE BOOL "Download CLAP / VST3 SDKs at configure time")
+set(CLAP_WRAPPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(CLAP_WRAPPER_CXX_STANDARD 17)
+FetchContent_Declare(clap-wrapper
+    GIT_REPOSITORY https://github.com/free-audio/clap-wrapper.git
+    GIT_TAG v0.18.0
+    GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(clap-wrapper)
+
+# --- Dear ImGui ---
+FetchContent_Declare(imgui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG v1.91.9b
+    GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(imgui)
+
+add_library(scp_imgui STATIC
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp)
+target_include_directories(scp_imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+target_compile_features(scp_imgui PUBLIC cxx_std_17)
+set_target_properties(scp_imgui PROPERTIES FOLDER external)
+if(WIN32)
+    target_sources(scp_imgui PRIVATE
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp)
+    target_link_libraries(scp_imgui PUBLIC d3d11 dxgi d3dcompiler dwmapi)
+elseif(APPLE)
+    # The macOS editor (imgui_impl_osx + imgui_impl_metal) is not implemented yet.
+else()
+    # The Linux editor (X11 + imgui_impl_opengl3) is not implemented yet.
+endif()
