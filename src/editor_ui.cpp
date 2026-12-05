@@ -1111,14 +1111,18 @@ void EditorUi::DrawModules(float height)
         const bool hot = ImGui::IsItemHovered();
         if (hot) ImGui::SetTooltip("%s", powerTip);
         const ImVec2 c(p.x + r + 1 * m_scale, p.y + h * 0.5f);
+        // the glow reaches past the section's edge: let it, rather than cut it off
+        const float glowR = r * 2.6f;
+        dl->PushClipRect(ImVec2(c.x - glowR - 1, c.y - glowR - 1), ImVec2(c.x + glowR + 1, c.y + glowR + 1), false);
         if (lit)
         {
-            dl->AddCircleFilled(c, r * 2.6f, Col(Th().accent, 0.10f), 24);
+            dl->AddCircleFilled(c, glowR, Col(Th().accent, 0.10f), 24);
             dl->AddCircleFilled(c, r * 1.7f, Col(Th().accent, 0.22f), 24);
         }
         dl->AddCircleFilled(c, r, lit ? Col(Th().accent) : Col(skin::Shade(Th().border, -0.2f)), 20);
         dl->AddCircleFilled(ImVec2(c.x - r * 0.3f, c.y - r * 0.35f), r * 0.38f, IM_COL32(255, 255, 255, lit ? 150 : 40), 12);
         dl->AddCircle(c, r, hot ? Col(Th().accent, 0.8f) : IM_COL32(0, 0, 0, 110), 20, 1.0f);
+        dl->PopClipRect();
         ImGui::SameLine(0, 4 * m_scale);
         const std::string text = Upper(title);
         const float tw = CapsWidth(m_fontLabel, text, Tracking());
