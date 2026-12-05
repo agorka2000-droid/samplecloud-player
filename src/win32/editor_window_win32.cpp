@@ -259,6 +259,8 @@ private:
                 m_ui->SetupFontsAndStyle(m_scale);
                 ImGui_ImplDX11_InvalidateDeviceObjects();
             }
+            else if (m_ui->TakeTextureDirty())
+                ImGui_ImplDX11_InvalidateDeviceObjects(); // the atlas got new pixels (a cover): upload it again
             ImGui_ImplDX11_NewFrame();
             ImGui_ImplWin32_NewFrame();
             ImGui::NewFrame();

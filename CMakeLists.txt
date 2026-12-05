@@ -119,10 +119,10 @@ target_link_libraries(SampleCloudPlayer-impl
     PUBLIC clap clap-wrapper-extensions
     PRIVATE sfizz::sfizz samplecloud::samplecloud)
 if(WIN32)
-    target_link_libraries(SampleCloudPlayer-impl PRIVATE scp_imgui ole32 shell32 uuid)
+    target_link_libraries(SampleCloudPlayer-impl PRIVATE scp_imgui ole32 shell32 uuid windowscodecs)
     target_compile_definitions(SampleCloudPlayer-impl PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 elseif(APPLE)
-    target_link_libraries(SampleCloudPlayer-impl PRIVATE scp_imgui "-framework Cocoa" "-framework Metal" "-framework QuartzCore")
+    target_link_libraries(SampleCloudPlayer-impl PRIVATE scp_imgui "-framework Cocoa" "-framework Metal" "-framework QuartzCore" "-framework ImageIO")
     target_compile_options(SampleCloudPlayer-impl PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     # Objective-C class names are process-wide: suffix them with the version (editor_window_mac.mm).
     target_compile_definitions(SampleCloudPlayer-impl PRIVATE SCP_OBJC_SUFFIX=_${SCP_OBJC_SUFFIX})

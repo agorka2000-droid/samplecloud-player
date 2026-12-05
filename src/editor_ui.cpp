@@ -184,6 +184,9 @@ void EditorUi::SetupFontsAndStyle(float scale, float rasterizerDensity)
         const int h = std::max(8, int(std::lround(24.0f * scale * m_logoDensity)));
         const int w = std::max(8, int(std::lround(float(kLogoWidth) * float(h) / float(kLogoHeight))));
         m_logoRect = io.Fonts->AddCustomRectRegular(w, h);
+        // room for a cover, filled when one arrives
+        m_artPx = std::clamp(int(std::lround(96.0f * scale * m_logoDensity)), 32, 512);
+        m_artRect = io.Fonts->AddCustomRectRegular(m_artPx, m_artPx);
         io.Fonts->Build();
         unsigned char* pixels = nullptr;
         int texW = 0, texH = 0;
@@ -206,6 +209,8 @@ void EditorUi::SetupFontsAndStyle(float scale, float rasterizerDensity)
         }
         else
             m_logoRect = -1;
+        m_artShown = false;
+        FillArt();
     }
 
     ImGuiStyle& st = ImGui::GetStyle();
@@ -228,6 +233,55 @@ void EditorUi::SetupFontsAndStyle(float scale, float rasterizerDensity)
 
     st.ScaleAllSizes(scale);
     ApplyThemeColors();
+    m_textureDirty = false; // the window uploads the new atlas anyway
+}
+
+void EditorUi::FillArt()
+{
+    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+    const ImFontAtlasCustomRect* r = m_artRect >= 0 ? atlas->GetCustomRectByIndex(m_artRect) : nullptr;
+    unsigned char* pixels = nullptr;
+    int texW = 0, texH = 0;
+    atlas->GetTexDataAsRGBA32(&pixels, &texW, &texH);
+    if (m_artRgba.empty() || !r || !r->IsPacked() || !pixels)
+    {
+        m_artShown = false;
+        return;
+    }
+    // the middle square of the picture, each pixel the average of the source pixels it covers
+    const int side = std::min(m_artW, m_artH), ox = (m_artW - side) / 2, oy = (m_artH - side) / 2;
+    const float k = float(side) / float(m_artPx);
+    for (int y = 0; y < m_artPx; ++y)
+        for (int x = 0; x < m_artPx; ++x)
+        {
+            const int x0 = ox + int(float(x) * k), x1 = std::max(x0 + 1, ox + int(float(x + 1) * k));
+            const int y0 = oy + int(float(y) * k), y1 = std::max(y0 + 1, oy + int(float(y + 1) * k));
+            unsigned sum[3] = {0, 0, 0}, n = 0;
+            for (int yy = y0; yy < std::min(y1, m_artH); ++yy)
+                for (int xx = x0; xx < std::min(x1, m_artW); ++xx, ++n)
+                {
+                    const unsigned char* s = &m_artRgba[(size_t(yy) * size_t(m_artW) + size_t(xx)) * 4];
+                    sum[0] += s[0];
+                    sum[1] += s[1];
+                    sum[2] += s[2];
+                }
+            unsigned char* d = pixels + (size_t(r->Y + y) * size_t(texW) + size_t(r->X + x)) * 4;
+            for (int c = 0; c < 3; ++c) d[c] = static_cast<unsigned char>(n ? sum[c] / n : 0);
+            d[3] = 255;
+        }
+    m_artShown = true;
+    m_textureDirty = true;
+}
+
+void EditorUi::UpdateArt(const std::string& path, int64_t color)
+{
+    m_artColor = color;
+    if (path == m_artPath) return;
+    m_artPath = path;
+    m_artRgba.clear();
+    m_artShown = false;
+    if (!path.empty() && !platform::DecodeImage(path, m_artW, m_artH, m_artRgba)) m_artRgba.clear();
+    FillArt();
 }
 
 void EditorUi::ApplyThemeColors()
@@ -445,14 +499,20 @@ Family GuessFamily(const std::optional<samplecloud::Asset>& asset, const std::st
     return Family::Other;
 }
 
-/// The program's tile: a dark glass square with a drawing of its kind of instrument.
-void ArtTile(ImDrawList* dl, ImVec2 a, ImVec2 b, Family family, bool loaded, float s)
+/// The program's tile: its cover (uv into the font atlas) or, without one, a dark glass square with
+/// a drawing of its kind of instrument.
+void ArtTile(ImDrawList* dl, ImVec2 a, ImVec2 b, Family family, bool loaded, const ImVec2* coverUv, float s)
 {
     const float rounding = 3 * s;
     const uint32_t tint = skin::Shade(Th().screenLine, -0.55f);
-    dl->AddRectFilled(a, b, Col(Th().screen), rounding);
-    dl->AddRectFilledMultiColor(ImVec2(a.x + 1, a.y + 1), ImVec2(b.x - 1, b.y - 1), Col(tint, 0.0f), Col(tint, 0.25f), Col(tint, 0.6f), Col(tint, 0.3f));
-    if (loaded)
+    if (coverUv)
+        dl->AddImageRounded(ImGui::GetIO().Fonts->TexID, a, b, coverUv[0], coverUv[1], IM_COL32_WHITE, rounding);
+    else
+    {
+        dl->AddRectFilled(a, b, Col(Th().screen), rounding);
+        dl->AddRectFilledMultiColor(ImVec2(a.x + 1, a.y + 1), ImVec2(b.x - 1, b.y - 1), Col(tint, 0.0f), Col(tint, 0.25f), Col(tint, 0.6f), Col(tint, 0.3f));
+    }
+    if (loaded && !coverUv)
     {
         const float w = b.x - a.x, h = b.y - a.y;
         const ImVec2 c((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
@@ -752,16 +812,38 @@ void EditorUi::DrawProgramStrip(const SfzEngine::Info& info, const std::string& 
 
     // what sample.cloud says about it, if it came from there
     std::optional<samplecloud::Asset> asset;
+    std::string artPath;
+    int64_t artColor = -1;
     if (!assetId.empty())
         if (CloudSession* cloud = m_plugin.CloudIfStarted())
             cloud->Read([&](const CloudSession::View& v) {
-                if (v.infoAssetId == assetId) asset = v.info;
+                if (v.infoAssetId != assetId) return;
+                asset = v.info;
+                artPath = v.infoArtPath;
+                artColor = v.infoArtColor;
             });
+    UpdateArt(loaded ? artPath : std::string(), artColor);
 
-    // the tile at the left
+    // the tile at the left: the cover, or a drawing of the kind of instrument
     const ImVec2 ta = origin, tb(origin.x + h, origin.y + h);
     const std::string name = asset && !asset->title.empty() ? asset->title : FileNameOf(info.path);
-    ArtTile(ImGui::GetWindowDrawList(), ta, tb, GuessFamily(asset, name), loaded, m_scale);
+    ImVec2 coverUv[2];
+    const ImFontAtlasCustomRect* art = m_artShown && m_artRect >= 0 ? ImGui::GetIO().Fonts->GetCustomRectByIndex(m_artRect) : nullptr;
+    if (art) ImGui::GetIO().Fonts->CalcCustomRectUV(art, &coverUv[0], &coverUv[1]);
+    ArtTile(ImGui::GetWindowDrawList(), ta, tb, GuessFamily(asset, name), loaded, art ? coverUv : nullptr, m_scale);
+    if (art)
+    {
+        ImGui::SetCursorScreenPos(ta);
+        ImGui::InvisibleButton("##cover", ImVec2(h, h));
+        if (ImGui::IsItemHovered())
+        {
+            // the cover larger in the tooltip
+            ImGui::BeginTooltip();
+            const float big = std::min(float(m_artPx) / m_logoDensity * 2.5f, 260.0f * m_scale);
+            ImGui::Image(ImGui::GetIO().Fonts->TexID, ImVec2(big, big), coverUv[0], coverUv[1]);
+            ImGui::EndTooltip();
+        }
+    }
 
     // the buttons at the right: open, and reload / unload (or download again) under it
     auto buttonW = [&](const char* label) { return ImGui::CalcTextSize(label).x + st.FramePadding.x * 2; };
@@ -1516,6 +1598,13 @@ void EditorUi::DrawInstrumentDisplay(const SfzEngine::Info& info, const std::str
     const float rounding = 3 * m_scale;
     skin::ScreenBack(dl, a, b, rounding, m_scale);
     const bool loaded = !info.path.empty();
+    if (m_artShown && m_artColor >= 0)
+    {
+        // the cover's color glows in from the left
+        const uint32_t c = uint32_t(m_artColor);
+        const float w = (b.x - a.x) * 0.55f;
+        dl->AddRectFilledMultiColor(ImVec2(a.x + 1, a.y + 1), ImVec2(a.x + w, b.y - 1), Col(c, 0.30f), Col(c, 0.0f), Col(c, 0.0f), Col(c, 0.30f));
+    }
 
     // arrows at both ends step through the instruments on disk
     const float arrowW = 24 * m_scale;
