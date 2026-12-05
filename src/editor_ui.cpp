@@ -1111,14 +1111,18 @@ void EditorUi::DrawModules(float height)
         const bool hot = ImGui::IsItemHovered();
         if (hot) ImGui::SetTooltip("%s", powerTip);
         const ImVec2 c(p.x + r + 1 * m_scale, p.y + h * 0.5f);
+        // the glow reaches past the section's edge: let it, rather than cut it off
+        const float glowR = r * 2.6f;
+        dl->PushClipRect(ImVec2(c.x - glowR - 1, c.y - glowR - 1), ImVec2(c.x + glowR + 1, c.y + glowR + 1), false);
         if (lit)
         {
-            dl->AddCircleFilled(c, r * 2.6f, Col(Th().accent, 0.10f), 24);
+            dl->AddCircleFilled(c, glowR, Col(Th().accent, 0.10f), 24);
             dl->AddCircleFilled(c, r * 1.7f, Col(Th().accent, 0.22f), 24);
         }
         dl->AddCircleFilled(c, r, lit ? Col(Th().accent) : Col(skin::Shade(Th().border, -0.2f)), 20);
         dl->AddCircleFilled(ImVec2(c.x - r * 0.3f, c.y - r * 0.35f), r * 0.38f, IM_COL32(255, 255, 255, lit ? 150 : 40), 12);
         dl->AddCircle(c, r, hot ? Col(Th().accent, 0.8f) : IM_COL32(0, 0, 0, 110), 20, 1.0f);
+        dl->PopClipRect();
         ImGui::SameLine(0, 4 * m_scale);
         const std::string text = Upper(title);
         const float tw = CapsWidth(m_fontLabel, text, Tracking());
@@ -1188,6 +1192,41 @@ void EditorUi::DrawModules(float height)
         }
         FillUnder(dl, pts, kPoints, yb, Col(Th().screenLine, 0.3f), Col(Th().screenLine, 0.02f));
         GlowLine(dl, pts, kPoints, Th().screenLine, 1.0f, 1.8f * m_scale);
+        // each key played lights a dot where its velocity sits on the curve: it blooms on the hit,
+        // stays lit while the key is held and fades out after
+        const float dt = std::min(ImGui::GetIO().DeltaTime, 0.1f);
+        dl->PushClipRect(p, ImVec2(p.x + size.x, p.y + size.y), true);
+        for (int k = 0; k < 128; ++k)
+        {
+            VelocityDot& dot = m_velDots[size_t(k)];
+            const uint32_t hits = m_plugin.KeyHits(k);
+            if (hits != dot.hits)
+            {
+                dot.hits = hits;
+                if (m_velDotsSeen)
+                {
+                    dot.velocity = std::clamp(m_plugin.KeyVelocity(k), 0.0f, 1.0f);
+                    dot.glow = 1.0f;
+                    dot.flash = 1.0f;
+                }
+            }
+            else if (!m_plugin.KeyDown(k))
+                dot.glow = std::max(0.0f, dot.glow - dt / 0.9f);
+            dot.flash = std::max(0.0f, dot.flash - dt / 0.25f);
+            if (dot.glow <= 0.0f) continue;
+            const float g = dot.glow * dot.glow * (3.0f - 2.0f * dot.glow); // eases out at the end
+            const ImVec2 c(x0 + dot.velocity * w, yb - h * CurveVelocity(dot.velocity, curve));
+            const float r = 2.6f * m_scale;
+            // where it came in and where it goes out, faintly, to the axes
+            dl->AddLine(ImVec2(c.x, yb), c, Col(Th().screenLine, 0.22f * g), 1.0f);
+            dl->AddLine(ImVec2(x0, c.y), c, Col(Th().screenLine, 0.22f * g), 1.0f);
+            dl->AddCircleFilled(c, r * (3.2f + 2.5f * dot.flash), Col(Th().screenLine, (0.10f + 0.15f * dot.flash) * g), 24);
+            dl->AddCircleFilled(c, r * 1.8f, Col(Th().screenLine, 0.35f * g), 20);
+            dl->AddCircleFilled(c, r, Col(Th().screenLine, g), 16);
+            dl->AddCircleFilled(c, r * 0.5f, IM_COL32(255, 255, 255, int(200 * g)), 12);
+        }
+        m_velDotsSeen = true;
+        dl->PopClipRect();
         Caps(dl, m_fontLabel, ImVec2(x0 + 2 * m_scale, yt + 1 * m_scale), "VEL", Col(Th().screenText, 0.8f), Tracking());
         glass(scr);
         knobRow({{kParamVelCurve, "Velocity", false}}, true, std::fabs(curve) >= 0.005);

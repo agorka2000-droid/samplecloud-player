@@ -53,6 +53,10 @@ public:
     void StopNoteFromUi(int key);
     /// Keys held down right now, from the host and from the editor.
     bool KeyDown(int key) const;
+    /// Note-ons of a key so far (it wraps), and the velocity of the last one as played, before the
+    /// curve: the editor lights a dot on the curve for each, even for a note shorter than a frame.
+    uint32_t KeyHits(int key) const { return key >= 0 && key < 128 ? m_keyHits[size_t(key)].load(std::memory_order_acquire) : 0; }
+    float KeyVelocity(int key) const { return key >= 0 && key < 128 ? m_keyVelocity[size_t(key)].load(std::memory_order_relaxed) : 0.0f; }
     /// Peak output levels since the last call (linear), for the meter.
     void TakePeaks(float& left, float& right);
 
@@ -122,6 +126,8 @@ private:
     FxChain m_fx;                       ///< audio thread (Prepare: activate)
     std::array<float, 5> m_appliedEnvelope{{-1, -1, -1, -1, -1}}; ///< audio thread: last given to sfizz
     std::atomic<uint64_t> m_keysDown[2] = {{0}, {0}}; ///< written by the audio thread
+    std::array<std::atomic<uint32_t>, 128> m_keyHits{};  ///< written by the audio thread
+    std::array<std::atomic<float>, 128> m_keyVelocity{}; ///< written by the audio thread
     std::atomic<float> m_peak[2] = {{0.0f}, {0.0f}};
     std::atomic<bool> m_offline{false};
     bool m_freewheeling = false;     ///< audio thread

@@ -103,6 +103,7 @@ public:
         }
         DragAcceptFiles(m_hwnd, TRUE);
         SetTimer(m_hwnd, kFrameTimer, kFrameIntervalMs, nullptr);
+        HookKeys(true);
         return true;
     }
 
@@ -160,6 +161,7 @@ private:
 
     void Destroy()
     {
+        HookKeys(false);
         if (m_hwnd) KillTimer(m_hwnd, kFrameTimer);
         if (m_ctx)
         {
@@ -337,6 +339,71 @@ private:
         back->Release();
     }
 
+    // Some hosts (SAVIHost, and others built on MFC) take the keys out of their message loop before
+    // they reach the window with the focus: they offer them to the VST3 view, which clap-wrapper
+    // declines, and drop them. While a text field is being edited, a message hook on this thread
+    // picks the keys meant for this window up first, translates and dispatches them here, and
+    // leaves the host an empty message. Other keys (the host's shortcuts, its PC keyboard) pass.
+    void HookKeys(bool on)
+    {
+        static thread_local HHOOK hook = nullptr;
+        static thread_local int users = 0;
+        if (on == m_hooked) return;
+        m_hooked = on;
+        if (on && users++ == 0) hook = SetWindowsHookExW(WH_GETMESSAGE, &KeyHook, nullptr, GetCurrentThreadId());
+        if (!on && --users == 0 && hook)
+        {
+            UnhookWindowsHookEx(hook);
+            hook = nullptr;
+        }
+    }
+
+    bool TakesKey(const MSG& m)
+    {
+        if (!m_ctx) return false;
+        bool typing = false;
+        {
+            ContextScope scope(m_ctx);
+            typing = ImGui::GetIO().WantTextInput;
+        }
+        const size_t vk = size_t(m.wParam & 0xFF);
+        switch (m.message)
+        {
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN:
+            m_keysTaken[vk] = typing; // its key up comes here too
+            return typing;
+        case WM_KEYUP:
+        case WM_SYSKEYUP:
+        {
+            const bool taken = m_keysTaken[vk];
+            m_keysTaken[vk] = false;
+            return taken;
+        }
+        default: return typing; // WM_CHAR and the like
+        }
+    }
+
+    static LRESULT CALLBACK KeyHook(int code, WPARAM wParam, LPARAM lParam)
+    {
+        if (code == HC_ACTION && wParam == PM_REMOVE)
+        {
+            MSG* m = reinterpret_cast<MSG*>(lParam);
+            if (m->message >= WM_KEYFIRST && m->message <= WM_KEYLAST && m->hwnd &&
+                GetWindowLongPtrW(m->hwnd, GWLP_WNDPROC) == reinterpret_cast<LONG_PTR>(&WndProc))
+            {
+                auto* self = reinterpret_cast<EditorWindowWin32*>(GetWindowLongPtrW(m->hwnd, GWLP_USERDATA));
+                if (self && self->TakesKey(*m))
+                {
+                    TranslateMessage(m); // posts the WM_CHAR, which comes back through here
+                    DispatchMessageW(m);
+                    m->message = WM_NULL;
+                }
+            }
+        }
+        return CallNextHookEx(nullptr, code, wParam, lParam);
+    }
+
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     {
         if (msg == WM_NCCREATE)
@@ -401,6 +468,8 @@ private:
     IDXGISwapChain* m_swapChain = nullptr;
     ID3D11RenderTargetView* m_rtv = nullptr;
     ImGuiContext* m_ctx = nullptr;
+    bool m_hooked = false;
+    bool m_keysTaken[256] = {}; ///< keys whose key down the hook took from the host
     std::unique_ptr<EditorUi> m_ui;
 };
 
