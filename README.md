@@ -1,8 +1,8 @@
 # SampleCloud Player
 
-An open-source sampler plugin (CLAP and VST3; AU planned) that plays SFZ instruments, from disk
-today and soon straight from the [sample.cloud](https://sample.cloud) catalog of free and
-Creative Commons instruments.
+An open-source sampler plugin (CLAP and VST3; AU planned) that plays SFZ instruments from disk or
+straight from the [sample.cloud](https://sample.cloud) catalog of free and Creative Commons
+instruments.
 
 The engine is [sfizz](https://github.com/sfztools/sfizz) (BSD 2-Clause), maintained here as a
 [fork](https://github.com/agorka2000-droid/sfizz/tree/samplecloud) since upstream was archived.
@@ -23,14 +23,22 @@ which opcodes are not supported, automatable Volume, CLAP notes or raw MIDI (not
 bend, aftertouch, program change), the instrument path saved with the project. Loading runs in
 the background; offline bounces wait for it, so renders never start silent.
 
-Next (milestone 2): sign in to sample.cloud, browse and search the catalog, download programs into
-a local library and play them. See [docs/ROADMAP.md](docs/ROADMAP.md).
+sample.cloud (milestone 2, Windows editor): the sample.cloud tab searches the catalog without an
+account; signing in uses the device flow (a code confirmed in the browser), and the session is kept
+in the OS credential store for every instance. Load gets the program into your sample.cloud
+library, downloads it with hash checks into the local library folder shared with the sample.cloud
+command-line client, and plays it; packs open with a choice of their programs. My library lists
+what you have. The project remembers the asset id, so on a machine without the files the editor
+offers to download them again. The cloud code is the separate
+[samplecloud-cpp](https://github.com/agorka2000-droid/samplecloud-cpp) library. Previews and
+filters are next, see [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Build
 
 Needs CMake 3.21+ and a C++17 compiler (Visual Studio 2022 on Windows, Xcode command line tools on
-macOS, GCC or Clang on Linux). The first configure downloads clap-wrapper, the CLAP SDK, the VST3
-SDK and Dear ImGui into the build folder.
+macOS, GCC or Clang on Linux; on Linux also the libcurl development package, e.g.
+`libcurl4-openssl-dev`). The first configure downloads clap-wrapper, the CLAP SDK, the VST3 SDK,
+Dear ImGui and samplecloud-cpp into the build folder.
 
 ```sh
 git clone --recurse-submodules https://github.com/agorka2000-droid/samplecloud-player.git
@@ -57,14 +65,16 @@ scp_test_host "build/plugins/CLAP/Release/SampleCloud Player.clap" --out render.
 
 Without `--sfz` it writes a small test instrument. It loads the instrument through the plugin's
 saved state, renders a few notes offline into `render.wav`, and checks that they are audible,
-that the Volume parameter mutes, and that the state round-trips. `ctest` runs it as `scp_render`.
+that the Volume parameter mutes, and that the state (path, volume, sample.cloud asset id)
+round-trips. `SCP_EDITOR_TAB=cloud` opens the editor on the sample.cloud tab. `ctest` runs it as `scp_render`.
 The VST3 build passes Steinberg's validator (build it from the VST3 SDK in
 `build/cpm/vst3sdk` with `SMTG_ENABLE_VST3_HOSTING_EXAMPLES=ON`).
 
 ## Layout
 
 ```
-src/                 plugin (CLAP API), sfizz engine wrapper, state, ImGui editor
+src/                 plugin (CLAP API), sfizz engine wrapper, state, ImGui editor,
+                     cloud_session (sample.cloud sign-in, search, downloads on worker threads)
 src/win32/           Windows editor window (child HWND + Direct3D 11) and OS services
 tools/scp_test_host  command-line host used by the tests
 external/sfizz       sfizz fork (submodule, branch samplecloud)

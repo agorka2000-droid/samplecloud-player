@@ -16,6 +16,7 @@
 namespace scp
 {
 
+class CloudSession;
 class EditorWindow;
 
 enum ParamId : clap_id
@@ -35,7 +36,13 @@ public:
 
     // ---- used by the editor (main thread) ----
     SfzEngine& Engine() { return m_engine; }
-    void LoadSfz(const std::string& utf8Path); ///< async; also marks the state dirty
+    /// Async; also marks the state dirty. assetId: the sample.cloud asset the file came from, if any.
+    void LoadSfz(const std::string& utf8Path, const std::string& assetId = {});
+    /// sample.cloud asset id of the loaded program, empty for local files.
+    const std::string& AssetId() const { return m_assetId; }
+    /// The sample.cloud side of this instance, created on first use.
+    CloudSession& Cloud();
+    CloudSession* CloudIfStarted() { return m_cloud.get(); }
     double VolumeDb() const { return m_volumeDb.load(std::memory_order_relaxed); }
     void BeginVolumeGesture();
     void SetVolumeFromUi(double db);
@@ -49,6 +56,7 @@ private:
     // clap_plugin
     bool Init();
     bool Activate(double sampleRate, uint32_t minFrames, uint32_t maxFrames);
+    void OnMainThread();
     void Deactivate();
     clap_process_status Process(const clap_process* process);
     const void* GetExtension(const char* id);
@@ -109,6 +117,9 @@ private:
     std::array<UiEvent, kUiQueueSize> m_uiQueue{};
     std::atomic<uint32_t> m_uiWrite{0}, m_uiRead{0};
     void PushUiEvent(UiEvent::Type type, double value);
+
+    std::string m_assetId; ///< main thread
+    std::unique_ptr<CloudSession> m_cloud;
 
     // gui
     std::unique_ptr<EditorWindow> m_editor;

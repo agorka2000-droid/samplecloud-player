@@ -49,6 +49,8 @@ function(scp_set_warnings target)
 endfunction()
 
 set(SCP_SOURCES
+    src/cloud_session.cpp
+    src/cloud_session.h
     src/editor_platform.h
     src/editor_ui.cpp
     src/editor_ui.h
@@ -82,10 +84,10 @@ add_library(SampleCloudPlayer-impl STATIC ${SCP_SOURCES})
 target_include_directories(SampleCloudPlayer-impl PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(SampleCloudPlayer-impl
     PUBLIC clap clap-wrapper-extensions
-    PRIVATE sfizz::sfizz)
+    PRIVATE sfizz::sfizz samplecloud::samplecloud)
 if(WIN32)
     target_link_libraries(SampleCloudPlayer-impl PRIVATE scp_imgui ole32 shell32 uuid)
-    target_compile_definitions(SampleCloudPlayer-impl PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_compile_definitions(SampleCloudPlayer-impl PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 endif()
 scp_set_warnings(SampleCloudPlayer-impl)
 set_target_properties(SampleCloudPlayer-impl PROPERTIES FOLDER plugin)

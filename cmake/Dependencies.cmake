@@ -4,8 +4,11 @@
 #   clap-wrapper  free-audio/clap-wrapper (MIT), fetched at configure time; it downloads the CLAP SDK
 #                 (MIT) and the VST3 SDK (MIT since 3.8) into the build tree
 #   Dear ImGui    ocornut/imgui (MIT), fetched at configure time; target scp_imgui with this OS' backends
+#   samplecloud   samplecloud-cpp (MIT), the sample.cloud API client, fetched at configure time; it
+#                 fetches nlohmann/json (MIT) and uses libcurl on macOS and Linux
 #
-# Offline builds: FETCHCONTENT_SOURCE_DIR_CLAP-WRAPPER / FETCHCONTENT_SOURCE_DIR_IMGUI, CLAP_SDK_ROOT and
+# Offline builds: FETCHCONTENT_SOURCE_DIR_CLAP-WRAPPER / FETCHCONTENT_SOURCE_DIR_IMGUI /
+# FETCHCONTENT_SOURCE_DIR_SAMPLECLOUD, CLAP_SDK_ROOT and
 # VST3_SDK_ROOT pointing at local checkouts, and CLAP_WRAPPER_DOWNLOAD_DEPENDENCIES=OFF.
 
 include_guard(GLOBAL)
@@ -55,6 +58,20 @@ FetchContent_Declare(clap-wrapper
     GIT_TAG v0.18.0
     GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(clap-wrapper)
+
+# --- samplecloud-cpp (+ nlohmann/json) ---
+FetchContent_Declare(samplecloud
+    GIT_REPOSITORY https://github.com/agorka2000-droid/samplecloud-cpp.git
+    GIT_TAG 1c96c1855c066c803a1caa3d84498d7de8edd134)
+FetchContent_MakeAvailable(samplecloud)
+foreach(t samplecloud nlohmann_json)
+    if(TARGET ${t})
+        get_target_property(type ${t} TYPE)
+        if(NOT type STREQUAL "INTERFACE_LIBRARY")
+            set_target_properties(${t} PROPERTIES FOLDER external)
+        endif()
+    endif()
+endforeach()
 
 # --- Dear ImGui ---
 FetchContent_Declare(imgui

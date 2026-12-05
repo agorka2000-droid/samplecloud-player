@@ -1,5 +1,6 @@
 #include "player_plugin.h"
 
+#include "cloud_session.h"
 #include "editor_window.h"
 #include "plugin_info.h"
 #include "plugin_state.h"
@@ -59,7 +60,7 @@ struct PluginCallbacks
     }
     static clap_process_status process(const clap_plugin* p, const clap_process* pr) { return PlayerPlugin::From(p)->Process(pr); }
     static const void* get_extension(const clap_plugin* p, const char* id) { return PlayerPlugin::From(p)->GetExtension(id); }
-    static void on_main_thread(const clap_plugin*) {}
+    static void on_main_thread(const clap_plugin* p) { PlayerPlugin::From(p)->OnMainThread(); }
 
     // audio ports: one stereo output
     static uint32_t audio_ports_count(const clap_plugin*, bool isInput) { return isInput ? 0 : 1; }
@@ -208,7 +209,26 @@ PlayerPlugin::PlayerPlugin(const clap_host* host) : m_host(host)
     m_plugin.on_main_thread = PluginCallbacks::on_main_thread;
 }
 
-PlayerPlugin::~PlayerPlugin() { m_editor.reset(); }
+PlayerPlugin::~PlayerPlugin()
+{
+    m_editor.reset();
+    m_cloud.reset(); // stops its threads before the engine goes away
+}
+
+CloudSession& PlayerPlugin::Cloud()
+{
+    if (!m_cloud)
+        m_cloud = std::make_unique<CloudSession>([host = m_host] {
+            if (host && host->request_callback) host->request_callback(host);
+        });
+    return *m_cloud;
+}
+
+void PlayerPlugin::OnMainThread()
+{
+    if (!m_cloud) return;
+    if (auto load = m_cloud->TakeLoad()) LoadSfz(load->first, load->second);
+}
 
 bool PlayerPlugin::Init()
 {
@@ -512,8 +532,9 @@ void PlayerPlugin::MarkDirty()
     if (m_hostState) m_hostState->mark_dirty(m_host);
 }
 
-void PlayerPlugin::LoadSfz(const std::string& utf8Path)
+void PlayerPlugin::LoadSfz(const std::string& utf8Path, const std::string& assetId)
 {
+    m_assetId = utf8Path.empty() ? std::string() : assetId;
     m_engine.RequestLoad(utf8Path);
     MarkDirty();
 }
@@ -522,6 +543,7 @@ bool PlayerPlugin::StateSave(const clap_ostream* stream)
 {
     PluginState s;
     s.sfzPath = m_engine.RequestedPath();
+    s.assetId = m_assetId;
     s.volumeDb = m_volumeDb.load(std::memory_order_relaxed);
     const std::string text = SerializeState(s);
     size_t done = 0;
@@ -549,6 +571,7 @@ bool PlayerPlugin::StateLoad(const clap_istream* stream)
     PluginState s;
     if (!ParseState(text, s)) return false;
     m_volumeDb.store(ClampVolume(s.volumeDb), std::memory_order_relaxed);
+    m_assetId = s.assetId;
     if (s.sfzPath != m_engine.RequestedPath()) m_engine.RequestLoad(s.sfzPath);
     if (m_hostParams) m_hostParams->rescan(m_host, CLAP_PARAM_RESCAN_VALUES);
     return true;

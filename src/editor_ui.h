@@ -2,7 +2,9 @@
 // EditorUi: the Dear ImGui content of the plugin window, shared by all platforms.
 // The platform EditorWindow owns the ImGui context and makes it current before calling in.
 
+#include <functional>
 #include <string>
+#include <vector>
 
 struct ImFont;
 
@@ -27,10 +29,23 @@ public:
     void OnFileDropped(const std::string& utf8Path);
 
 private:
+    enum class Tab
+    {
+        Instrument,
+        Cloud,
+    };
+    enum class CloudMode
+    {
+        Catalog,
+        Library,
+    };
+
     void DrawHeader();
     void DrawInstrument();
     void DrawVolume();
     void DrawAbout();
+    void DrawCloud();
+    void DrawInstallStatus();
 
     PlayerPlugin& m_plugin;
     void* m_nativeWindow;
@@ -41,6 +56,15 @@ private:
     bool m_volumeActive = false;
     bool m_openAbout = false;
     bool m_pickRequested = false;
+
+    Tab m_tab = Tab::Instrument;
+    bool m_selectTab = false; ///< select m_tab in the tab bar on the next frame
+    CloudMode m_cloudMode = CloudMode::Catalog;
+    char m_search[256] = {};
+    bool m_initialSearch = false;
+    std::string m_openedVerificationUrl;
+    /// UI actions collected while the cloud view is locked, run after it is released.
+    std::vector<std::function<void()>> m_actions;
 };
 
 } // namespace scp

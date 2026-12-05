@@ -14,6 +14,7 @@
 #include <clap/clap.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -98,6 +99,7 @@ void Check(bool ok, const char* what)
 // ---------------------------------------------------------------------------------------------
 
 int g_flushRequests = 0, g_dirtyMarks = 0, g_rescans = 0;
+std::atomic<bool> g_callbackRequested{false}; // clap_host::request_callback, served in the GUI loop
 
 const clap_host_params kHostParams = {
     [](const clap_host_t*, clap_param_rescan_flags) { ++g_rescans; },
@@ -120,7 +122,7 @@ const clap_host kHost = {
     },
     [](const clap_host_t*) {},
     [](const clap_host_t*) {},
-    [](const clap_host_t*) {},
+    [](const clap_host_t*) { g_callbackRequested = true; },
 };
 
 struct EventList
@@ -334,6 +336,7 @@ void RunGui(const clap_plugin* plugin, double seconds, const fs::path& screensho
             shot = true;
             Check(SaveWindowBmp(parent, screenshot), "gui screenshot saved");
         }
+        if (g_callbackRequested.exchange(false)) plugin->on_main_thread(plugin);
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
         {
@@ -454,7 +457,7 @@ int main(int argcRaw, char** argvRaw)
     // Load the instrument the way a saved project does.
     render->set(plugin, CLAP_RENDER_OFFLINE);
     MemStream st;
-    st.data = "SampleCloudPlayer 1\npath=" + sfzPath.u8string() + "\nvolume=0\n";
+    st.data = "SampleCloudPlayer 1\npath=" + sfzPath.u8string() + "\nvolume=0\nasset=ast_test_round_trip\n";
     Check(state->load(plugin, &st.in), "state.load with the SFZ path");
 
     Check(plugin->activate(plugin, kSampleRate, 1, kBlock), "activate");
@@ -536,6 +539,7 @@ int main(int argcRaw, char** argvRaw)
     MemStream saved;
     Check(state->save(plugin, &saved.out), "state.save");
     Check(saved.data.find(sfzPath.u8string()) != std::string::npos, "saved state contains the SFZ path");
+    Check(saved.data.find("asset=ast_test_round_trip") != std::string::npos, "saved state keeps the sample.cloud asset id");
     double vol = 0;
     params->get_value(plugin, pinfo.id, &vol);
     Check(std::fabs(vol - pinfo.min_value) < 1e-9, "Volume parameter follows the automation event");

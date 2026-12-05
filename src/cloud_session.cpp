@@ -1,0 +1,456 @@
+#include "cloud_session.h"
+
+#include "plugin_info.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+
+namespace scp
+{
+
+namespace sc = samplecloud;
+
+// --- LatestJobThread -----------------------------------------------------------------------------
+
+void LatestJobThread::Post(std::function<void()> job)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_quit) return;
+    m_pending = std::move(job);
+    if (!m_thread.joinable()) m_thread = std::thread([this] { Run(); });
+    m_cv.notify_one();
+}
+
+void LatestJobThread::Stop()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_quit = true;
+        m_pending = nullptr;
+        m_cv.notify_one();
+    }
+    if (m_thread.joinable()) m_thread.join();
+}
+
+void LatestJobThread::Run()
+{
+    for (;;)
+    {
+        std::function<void()> job;
+        {
+            std::unique_lock<std::mutex> lock(m_mutex);
+            m_cv.wait(lock, [this] { return m_quit || m_pending; });
+            if (m_quit) return;
+            job = std::move(m_pending);
+            m_pending = nullptr;
+        }
+        job();
+    }
+}
+
+// --- shared client -------------------------------------------------------------------------------
+
+namespace
+{
+std::shared_ptr<sc::Client> SharedClient()
+{
+    // One client per process while any instance uses it; it goes away with the last instance
+    // (not at DLL unload, where WinHTTP must not be shut down).
+    static std::mutex mutex;
+    static std::weak_ptr<sc::Client> weak;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (auto c = weak.lock()) return c;
+    sc::ClientConfig cfg;
+    if (const char* api = std::getenv("SAMPLECLOUD_API"); api && *api) cfg.apiBase = api; // development servers
+    cfg.clientId = SCP_OAUTH_CLIENT_ID;
+    cfg.userAgent = "SampleCloudPlayer/" SCP_VERSION;
+    cfg.tokenStore = sc::MakeDefaultTokenStore(SCP_NAME);
+    auto c = std::make_shared<sc::Client>(cfg);
+    weak = c;
+    return c;
+}
+
+std::string LowerExt(const std::string& path)
+{
+    const size_t dot = path.find_last_of('.');
+    const size_t slash = path.find_last_of("/\\");
+    if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return {};
+    std::string e = path.substr(dot);
+    std::transform(e.begin(), e.end(), e.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return e;
+}
+
+std::string Stem(const std::string& path)
+{
+    const size_t slash = path.find_last_of("/\\");
+    std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+    const size_t dot = name.find_last_of('.');
+    return dot == std::string::npos ? name : name.substr(0, dot);
+}
+
+std::string Friendly(const sc::Error& e)
+{
+    switch (e.kind)
+    {
+    case sc::Error::Kind::Network: return "Cannot reach sample.cloud (" + e.message + ")";
+    case sc::Error::Kind::NotSignedIn: return "Sign in to sample.cloud first";
+    case sc::Error::Kind::Cancelled: return "Cancelled";
+    default: break;
+    }
+    if (e.Is("not_available")) return "This is not available for download";
+    if (e.Is("revoked")) return "Access to this was revoked";
+    if (e.Is("library_locked")) return "The library folder is busy (another download is running)";
+    return e.message.empty() ? e.ToString() : e.message;
+}
+} // namespace
+
+// --- CloudSession --------------------------------------------------------------------------------
+
+CloudSession::CloudSession(std::function<void()> requestMainThread)
+    : m_client(SharedClient()), m_requestMainThread(std::move(requestMainThread))
+{
+    m_accountJobs.Post([this] { CheckAccount(); });
+}
+
+CloudSession::~CloudSession()
+{
+    m_cancelSignIn = true;
+    m_cancelInstall = true;
+    m_installJobs.Stop();
+    m_accountJobs.Stop();
+    m_searchJobs.Stop();
+    m_libraryJobs.Stop();
+}
+
+std::string CloudSession::AssetPageUrl(const std::string& assetId) { return "https://sample.cloud/sounds/" + assetId; }
+
+std::string CloudSession::LibraryRoot() { return sc::PathToUtf8(sc::LocalLibrary::DefaultRoot()); }
+
+void CloudSession::Update(const std::function<void(View&)>& f)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    f(m_view);
+}
+
+void CloudSession::HandleSignedOutError(const sc::Error& e)
+{
+    if (e.kind != sc::Error::Kind::NotSignedIn) return;
+    Update([](View& v) {
+        v.account = Account::SignedOut;
+        v.userName.clear();
+        v.library.clear();
+        v.libraryLoaded = false;
+    });
+}
+
+void CloudSession::CheckAccount()
+{
+    if (!m_client->IsSignedIn())
+    {
+        Update([](View& v) { v.account = Account::SignedOut; });
+        return;
+    }
+    auto me = m_client->Me();
+    Update([&](View& v) {
+        if (me)
+        {
+            v.account = Account::SignedIn;
+            v.userName = me->name.empty() ? me->handle : me->name;
+            v.accountMessage.clear();
+        }
+        else if (me.error().kind == sc::Error::Kind::NotSignedIn)
+            v.account = Account::SignedOut;
+        else
+        {
+            v.account = Account::SignedIn; // a session is stored; the server is just not reachable now
+            v.accountMessage = Friendly(me.error());
+        }
+    });
+}
+
+void CloudSession::SignIn()
+{
+    m_cancelSignIn = false;
+    Update([](View& v) {
+        v.account = Account::SigningIn;
+        v.userCode.clear();
+        v.verificationUrl.clear();
+        v.accountMessage.clear();
+    });
+    m_accountJobs.Post([this] {
+        auto da = m_client->StartDeviceAuthorization();
+        if (!da)
+        {
+            Update([&](View& v) {
+                v.account = Account::SignedOut;
+                v.accountMessage = Friendly(da.error());
+            });
+            return;
+        }
+        Update([&](View& v) {
+            v.userCode = da->userCode;
+            v.verificationUrl = da->verificationUriComplete;
+        });
+        auto r = m_client->WaitForDeviceAuthorization(*da, &m_cancelSignIn);
+        if (!r)
+        {
+            Update([&](View& v) {
+                v.account = Account::SignedOut;
+                v.userCode.clear();
+                v.verificationUrl.clear();
+                if (r.error().kind != sc::Error::Kind::Cancelled)
+                    v.accountMessage = r.error().Is("access_denied") ? "Sign-in was refused" :
+                                       r.error().Is("expired_token") ? "The code expired. Try again." : Friendly(r.error());
+            });
+            return;
+        }
+        Update([](View& v) {
+            v.userCode.clear();
+            v.verificationUrl.clear();
+        });
+        CheckAccount();
+    });
+}
+
+void CloudSession::CancelSignIn() { m_cancelSignIn = true; }
+
+void CloudSession::SignOut()
+{
+    m_cancelSignIn = true;
+    m_accountJobs.Post([this] {
+        (void)m_client->SignOut();
+        Update([](View& v) {
+            v.account = Account::SignedOut;
+            v.userName.clear();
+            v.library.clear();
+            v.libraryLoaded = false;
+            v.accountMessage.clear();
+        });
+    });
+}
+
+void CloudSession::Search(const std::string& query, bool more)
+{
+    std::string cursor;
+    Update([&](View& v) {
+        if (more) cursor = v.nextCursor;
+        v.query = query;
+        v.searching = true;
+        v.searchError.clear();
+    });
+    m_searchJobs.Post([this, query, more, cursor] {
+        sc::AssetQuery q;
+        q.q = query;
+        q.kind = "program";
+        q.sort = query.empty() ? "popular" : "";
+        q.limit = 50;
+        q.cursor = cursor;
+        auto page = m_client->SearchAssets(q);
+        Update([&](View& v) {
+            if (v.query != query) return; // a newer search is on its way
+            v.searching = false;
+            v.searched = true;
+            if (!page)
+            {
+                v.searchError = Friendly(page.error());
+                return;
+            }
+            if (!more) v.results.clear();
+            for (auto& a : page->items) v.results.push_back(std::move(a));
+            v.hasMore = page->hasMore && !page->nextCursor.empty();
+            v.nextCursor = page->nextCursor;
+            v.total = page->total ? *page->total : -1;
+        });
+    });
+}
+
+void CloudSession::LoadLibrary()
+{
+    Update([](View& v) {
+        v.libraryLoading = true;
+        v.libraryError.clear();
+    });
+    m_libraryJobs.Post([this] {
+        std::vector<sc::LibraryItem> items;
+        sc::LibraryQuery q;
+        q.limit = 200;
+        for (int page = 0; page < 10; ++page)
+        {
+            auto r = m_client->Library(q);
+            if (!r)
+            {
+                HandleSignedOutError(r.error());
+                Update([&](View& v) {
+                    v.libraryLoading = false;
+                    v.libraryError = Friendly(r.error());
+                });
+                return;
+            }
+            for (auto& item : r->items) items.push_back(std::move(item));
+            if (!r->hasMore || r->nextCursor.empty()) break;
+            q.cursor = r->nextCursor;
+        }
+        Update([&](View& v) {
+            v.libraryLoading = false;
+            v.libraryLoaded = true;
+            v.library = std::move(items);
+        });
+    });
+}
+
+void CloudSession::Get(const sc::Target& target, const std::string& title, bool acceptTerms)
+{
+    m_cancelInstall = false;
+    Update([&](View& v) {
+        v.installing = true;
+        v.installFailed = false;
+        v.installTitle = title;
+        v.installMessage = "Getting " + title + "...";
+        v.progress = {};
+        v.termsNeeded = false;
+    });
+    m_installJobs.Post([this, target, title, acceptTerms] { RunGet(target, title, acceptTerms); });
+}
+
+void CloudSession::RunGet(sc::Target target, std::string title, bool acceptTerms)
+{
+    auto fail = [&](const std::string& msg) {
+        Update([&](View& v) {
+            v.installing = false;
+            v.installFailed = true;
+            v.installMessage = msg;
+        });
+    };
+
+    auto acquired = m_client->Acquire(target, acceptTerms);
+    if (!acquired)
+    {
+        const sc::Error& e = acquired.error();
+        if (e.Is("terms_not_accepted"))
+        {
+            Update([&](View& v) {
+                v.installing = false;
+                v.installMessage.clear();
+                v.termsNeeded = true;
+                v.termsUrl = sc::TermsUrl(e).empty() ? "https://sample.cloud/terms" : sc::TermsUrl(e);
+                v.termsTarget = target;
+                v.termsTitle = title;
+            });
+            return;
+        }
+        HandleSignedOutError(e);
+        fail(Friendly(e));
+        return;
+    }
+
+    sc::LocalLibrary library(sc::LocalLibrary::DefaultRoot(), m_client->ApiBase());
+    sc::DownloadOptions opt;
+    opt.cancel = &m_cancelInstall;
+    opt.onProgress = [this](const sc::DownloadProgress& p) { Update([&](View& v) { v.progress = p; }); };
+    Update([&](View& v) { v.installMessage = "Downloading " + title + "..."; });
+    auto installed = m_client->Install(target, library, opt);
+    if (!installed)
+    {
+        HandleSignedOutError(installed.error());
+        fail(Friendly(installed.error()));
+        return;
+    }
+
+    // Programs that are now on disk, with the asset each .sfz belongs to.
+    std::vector<ProgramChoice> programs;
+    for (const auto& f : installed->manifest.files)
+    {
+        if (LowerExt(f.path) != ".sfz" || !installed->report.files.count(f.path)) continue;
+        auto local = library.FilePath(installed->state, f.path);
+        if (!local) continue;
+        programs.push_back({sc::PathToUtf8(*local), Stem(f.path), f.assetId});
+    }
+    std::sort(programs.begin(), programs.end(), [](const ProgramChoice& a, const ProgramChoice& b) { return a.name < b.name; });
+
+    const size_t failed = installed->report.failures.size();
+    std::optional<ProgramChoice> load;
+    if (target.type == sc::Target::Type::Asset)
+    {
+        for (const auto& p : programs)
+            if (p.assetId == target.id) load = p;
+        if (!load && programs.size() == 1) load = programs[0];
+    }
+    else if (programs.size() == 1)
+        load = programs[0];
+
+    Update([&](View& v) {
+        v.installing = false;
+        v.installFailed = failed > 0;
+        if (failed)
+            v.installMessage = std::to_string(failed) + " file(s) of " + title + " could not be downloaded: " +
+                               Friendly(installed->report.failures[0].error);
+        else if (load)
+            v.installMessage.clear();
+        else if (programs.empty())
+            v.installMessage = title + " was downloaded but has no SFZ program";
+        else
+            v.installMessage.clear();
+        if (!load && programs.size() > 1)
+        {
+            v.packTitle = title;
+            v.packPrograms = programs;
+        }
+        if (v.libraryLoaded) v.libraryLoaded = false; // refresh: it may have gained an item
+    });
+    if (load)
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_load = std::make_pair(load->path, load->assetId);
+        }
+        if (m_requestMainThread) m_requestMainThread();
+    }
+}
+
+void CloudSession::AcceptTerms()
+{
+    sc::Target target;
+    std::string title;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_view.termsNeeded) return;
+        target = m_view.termsTarget;
+        title = m_view.termsTitle;
+        m_view.termsNeeded = false;
+    }
+    Get(target, title, true);
+}
+
+void CloudSession::DeclineTerms()
+{
+    Update([](View& v) { v.termsNeeded = false; });
+}
+
+void CloudSession::CancelInstall() { m_cancelInstall = true; }
+
+void CloudSession::ClearPackPrograms()
+{
+    Update([](View& v) {
+        v.packPrograms.clear();
+        v.packTitle.clear();
+    });
+}
+
+void CloudSession::ClearInstallMessage()
+{
+    Update([](View& v) {
+        v.installMessage.clear();
+        v.installFailed = false;
+    });
+}
+
+std::optional<std::pair<std::string, std::string>> CloudSession::TakeLoad()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto r = std::move(m_load);
+    m_load.reset();
+    return r;
+}
+
+} // namespace scp
