@@ -48,15 +48,29 @@ bool HasSfzExtension(const std::string& p)
     return ext == ".sfz";
 }
 
+/// A button; skeuomorphic themes give it an edge and a gloss.
+bool Button(const char* label, const ImVec2& size = ImVec2(0, 0))
+{
+    const bool r = ImGui::Button(label, size);
+    skin::Gloss();
+    return r;
+}
+
+bool SmallButton(const char* label)
+{
+    const bool r = ImGui::SmallButton(label);
+    skin::Gloss();
+    return r;
+}
+
 /// A button in the accent color (the main action of a row or dialog).
 bool AccentButton(const char* label, const ImVec2& size = ImVec2(0, 0))
 {
     ImGui::PushStyleColor(ImGuiCol_Button, ColV(Th().accentFill));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ColV(Th().accentFillHover));
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ColV(Th().accentFillActive));
-    const bool r = ImGui::Button(label, size);
+    const bool r = Button(label, size);
     ImGui::PopStyleColor(3);
-    skin::Gloss();
     return r;
 }
 
@@ -368,7 +382,7 @@ void EditorUi::DrawInstrument()
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar();
     skin::PanelBackground(ImGui::GetStyle().ChildRounding, m_scale);
-    if (ImGui::Button("Open SFZ...")) m_pickRequested = true; // the modal dialog runs outside the frame
+    if (Button("Open SFZ...")) m_pickRequested = true; // the modal dialog runs outside the frame
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Open an .sfz file. You can also drop one on the window.");
     ImGui::SameLine();
 
@@ -453,15 +467,15 @@ void EditorUi::DrawInstrument()
         }
         if (!assetId.empty())
         {
-            if (ImGui::Button("On sample.cloud")) platform::OpenUrl(CloudSession::AssetPageUrl(assetId).c_str());
+            if (Button("On sample.cloud")) platform::OpenUrl(CloudSession::AssetPageUrl(assetId).c_str());
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Open this program's page in the browser");
             ImGui::SameLine();
         }
         if (loaded)
         {
-            if (ImGui::Button("Reload")) m_plugin.LoadSfz(info.path, assetId);
+            if (Button("Reload")) m_plugin.LoadSfz(info.path, assetId);
             ImGui::SameLine();
-            if (ImGui::Button("Unload")) m_plugin.LoadSfz(std::string());
+            if (Button("Unload")) m_plugin.LoadSfz(std::string());
         }
     }
     ImGui::EndChild();
@@ -588,8 +602,7 @@ void EditorUi::Switch(clap_id param, const char* const* labels, int count, float
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ColV(Th().accentFillHover));
             ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().accentText));
         }
-        if (ImGui::Button(labels[i], ImVec2(buttonWidth, 0)) && !on) m_plugin.ChangeParamFromUi(param, i);
-        skin::Gloss();
+        if (Button(labels[i], ImVec2(buttonWidth, 0)) && !on) m_plugin.ChangeParamFromUi(param, i);
         if (on) ImGui::PopStyleColor(3);
         if (tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", tooltip);
         x += ImGui::GetItemRectSize().x + 2 * m_scale;
@@ -1410,7 +1423,7 @@ void EditorUi::DrawInstallStatus()
             ImGui::ProgressBar(p.totalFiles > 0 ? frac : -1.0f * float(ImGui::GetTime()),
                                ImVec2(ImGui::GetContentRegionAvail().x - cancelW - ImGui::GetStyle().ItemSpacing.x, 0), overlay);
             ImGui::SameLine();
-            if (ImGui::Button("Cancel")) m_actions.push_back([cloud] { cloud->CancelInstall(); });
+            if (Button("Cancel")) m_actions.push_back([cloud] { cloud->CancelInstall(); });
         }
         else if (!v.installMessage.empty())
         {
@@ -1419,7 +1432,7 @@ void EditorUi::DrawInstallStatus()
             ImGui::TextWrapped("%s", v.installMessage.c_str());
             ImGui::PopStyleColor();
             ImGui::SameLine();
-            if (ImGui::SmallButton("OK##clearInstall")) m_actions.push_back([cloud] { cloud->ClearInstallMessage(); });
+            if (SmallButton("OK##clearInstall")) m_actions.push_back([cloud] { cloud->ClearInstallMessage(); });
         }
     });
 }
@@ -1460,8 +1473,7 @@ void EditorUi::DrawCloud()
                     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ColV(Th().accentFillHover));
                     ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().accentText));
                 }
-                if (ImGui::Button(modes[i])) m_cloudMode = CloudMode(i);
-                skin::Gloss();
+                if (Button(modes[i])) m_cloudMode = CloudMode(i);
                 if (on) ImGui::PopStyleColor(3);
             }
             ImGui::PopStyleVar();
@@ -1474,7 +1486,7 @@ void EditorUi::DrawCloud()
             const bool enter = ImGui::InputTextWithHint("##search", "Search instruments: piano, strings, 808...", m_search, sizeof m_search,
                                                         ImGuiInputTextFlags_EnterReturnsTrue);
             ImGui::SameLine();
-            if (ImGui::Button("Search") || enter) StartSearch();
+            if (Button("Search") || enter) StartSearch();
             if (!m_initialSearch && !v.searched && !v.searching)
             {
                 m_initialSearch = true;
@@ -1489,7 +1501,7 @@ void EditorUi::DrawCloud()
             ImGui::InputTextWithHint("##diskFilter", "Filter instruments on this computer...", m_diskFilter, sizeof m_diskFilter);
             ImGui::SameLine();
             ImGui::BeginDisabled(m_scan.Scanning());
-            if (ImGui::Button("Rescan")) m_scan.Start(DiskRoots());
+            if (Button("Rescan")) m_scan.Start(DiskRoots());
             ImGui::EndDisabled();
         }
         else if (signedIn && !v.libraryLoaded && !v.libraryLoading && v.libraryError.empty())
@@ -1507,10 +1519,10 @@ void EditorUi::DrawCloud()
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("Search is open to everyone. Sign in to download.");
             break;
         case CloudSession::Account::SigningIn:
-            if (ImGui::Button("Cancel sign-in")) m_actions.push_back([cp] { cp->CancelSignIn(); });
+            if (Button("Cancel sign-in")) m_actions.push_back([cp] { cp->CancelSignIn(); });
             break;
         case CloudSession::Account::SignedIn:
-            if (ImGui::Button(userLabel.c_str())) ImGui::OpenPopup("##account");
+            if (Button(userLabel.c_str())) ImGui::OpenPopup("##account");
             {
                 // a small down arrow in the button's right padding: it opens a menu
                 const ImVec2 r = ImGui::GetItemRectMax();
@@ -1552,13 +1564,13 @@ void EditorUi::DrawCloud()
                 ImGui::TextColored(ColV(Th().accentText), "%s", v.userCode.c_str());
                 ImGui::PopFont();
                 ImGui::SameLine();
-                if (ImGui::Button("Open page"))
+                if (Button("Open page"))
                 {
                     const std::string url = v.verificationUrl;
                     m_actions.push_back([url] { platform::OpenUrl(url.c_str()); });
                 }
                 ImGui::SameLine();
-                if (ImGui::Button("Copy code")) ImGui::SetClipboardText(v.userCode.c_str());
+                if (Button("Copy code")) ImGui::SetClipboardText(v.userCode.c_str());
             }
         }
         if (!v.accountMessage.empty())
@@ -1626,7 +1638,7 @@ void EditorUi::DrawCloud()
             if (!m_filters.character.empty() || !m_filters.genre.empty() || !m_filters.instrument.empty())
             {
                 ImGui::SameLine();
-                if (ImGui::SmallButton("Clear filters"))
+                if (SmallButton("Clear filters"))
                 {
                     m_filters.character.clear();
                     m_filters.genre.clear();
@@ -1708,7 +1720,7 @@ void EditorUi::DrawCloud()
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
                     ImGui::BeginDisabled(v.searching);
-                    if (ImGui::Button("More results"))
+                    if (Button("More results"))
                     {
                         const CloudSession::SearchFilters f = v.filters;
                         m_actions.push_back([cp, f] { cp->Search(f, true); });
@@ -1800,7 +1812,7 @@ void EditorUi::DrawCloud()
             ImGui::TextUnformatted("Before your first download, please read and accept the sample.cloud terms of use and privacy policy.");
             ImGui::PopTextWrapPos();
             ImGui::Spacing();
-            if (ImGui::Button("Read the terms"))
+            if (Button("Read the terms"))
             {
                 const std::string url = v.termsUrl;
                 m_actions.push_back([url] { platform::OpenUrl(url.c_str()); });
@@ -1812,7 +1824,7 @@ void EditorUi::DrawCloud()
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Cancel##terms") || ImGui::IsKeyPressed(ImGuiKey_Escape))
+            if (Button("Cancel##terms") || ImGui::IsKeyPressed(ImGuiKey_Escape))
             {
                 m_actions.push_back([cp] { cp->DeclineTerms(); });
                 ImGui::CloseCurrentPopup();
@@ -1846,7 +1858,7 @@ void EditorUi::DrawCloud()
                 ImGui::PopID();
             }
             ImGui::EndChild();
-            if (ImGui::Button("Close##programs") || ImGui::IsKeyPressed(ImGuiKey_Escape))
+            if (Button("Close##programs") || ImGui::IsKeyPressed(ImGuiKey_Escape))
             {
                 m_actions.push_back([cp] { cp->ClearPackPrograms(); });
                 ImGui::CloseCurrentPopup();
@@ -1891,7 +1903,7 @@ void EditorUi::DrawDisk(const CloudSession::View& /*v*/, float bottomH)
                             m_scan.Roots().size() == 1 ? "" : "s",
                             filter.empty() ? "" : (", " + std::to_string(shown.size()) + " match").c_str());
     ImGui::SameLine();
-    if (ImGui::SmallButton("Folders...")) m_openSettings = true;
+    if (SmallButton("Folders...")) m_openSettings = true;
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("Choose the folders searched for instruments");
 
     const ImGuiStyle& st = ImGui::GetStyle();
@@ -2061,17 +2073,17 @@ void EditorUi::DrawSettings()
             ImGui::SameLine();
             ImGui::TextDisabled("(default)");
         }
-        if (ImGui::Button("Change...")) m_folderPick = FolderPick::Library;
+        if (Button("Change...")) m_folderPick = FolderPick::Library;
         ImGui::SameLine();
         ImGui::BeginDisabled(settings.libraryRoot.empty());
-        if (ImGui::Button("Use the default"))
+        if (Button("Use the default"))
         {
             settings.libraryRoot.clear();
             changed = true;
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button("Show")) platform::OpenFolder(root);
+        if (Button("Show")) platform::OpenFolder(root);
         note("New downloads from sample.cloud go here. What is already downloaded stays where it is, and projects keep "
              "finding it there.");
     }
@@ -2087,9 +2099,9 @@ void EditorUi::DrawSettings()
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(settings.sampleFolders[i].c_str());
             ImGui::SameLine();
-            if (ImGui::SmallButton("Show")) platform::OpenFolder(settings.sampleFolders[i]);
+            if (SmallButton("Show")) platform::OpenFolder(settings.sampleFolders[i]);
             ImGui::SameLine();
-            if (ImGui::SmallButton("Remove")) remove = int(i);
+            if (SmallButton("Remove")) remove = int(i);
             ImGui::PopID();
         }
         if (remove >= 0)
@@ -2098,7 +2110,7 @@ void EditorUi::DrawSettings()
             changed = true;
         }
         if (settings.sampleFolders.empty()) ImGui::TextDisabled("None yet.");
-        if (ImGui::Button("Add folder...")) m_folderPick = FolderPick::SampleFolder;
+        if (Button("Add folder...")) m_folderPick = FolderPick::SampleFolder;
     }
     if (!m_settingsError.empty()) ImGui::TextColored(ColV(Th().error), "%s", m_settingsError.c_str());
     ImGui::EndChild();
@@ -2110,7 +2122,7 @@ void EditorUi::DrawSettings()
         if (foldersChanged && m_scan.Started()) m_scan.Start(DiskRoots());
     }
 
-    if (ImGui::Button("Close##settings") || (ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive())) ImGui::CloseCurrentPopup();
+    if (Button("Close##settings") || (ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive())) ImGui::CloseCurrentPopup();
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
     ImGui::PushFont(m_fontSmall);
@@ -2133,7 +2145,7 @@ void EditorUi::DrawAbout()
     {
         ImGui::Text("%s %s", SCP_NAME, SCP_VERSION);
         ImGui::TextDisabled("(c) %s %s, %s", SCP_YEAR, SCP_AUTHOR, SCP_VENDOR);
-        if (ImGui::SmallButton(SCP_URL)) platform::OpenUrl(SCP_URL);
+        if (SmallButton(SCP_URL)) platform::OpenUrl(SCP_URL);
         ImGui::Spacing();
         ImGui::TextWrapped("Based on sfizz, the SFZ library by the sfizz contributors (github.com/sfztools/sfizz), "
                            "used under the BSD 2-Clause license. Downloads from sample.cloud are kept in %s.",
@@ -2144,7 +2156,7 @@ void EditorUi::DrawAbout()
         ImGui::TextUnformatted(kSfizzLicense);
         ImGui::PopFont();
         ImGui::EndChild();
-        if (ImGui::Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        if (Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 }
