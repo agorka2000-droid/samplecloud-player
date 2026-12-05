@@ -78,6 +78,22 @@ std::string FormatSize(int64_t bytes)
     return buf;
 }
 
+/// The text cut to fit maxW in the current font, with "..." at the end.
+std::string Ellipsize(const std::string& s, float maxW)
+{
+    if (ImGui::CalcTextSize(s.c_str()).x <= maxW) return s;
+    std::string t = s;
+    while (!t.empty())
+    {
+        t.pop_back();
+        while (!t.empty() && (static_cast<unsigned char>(t.back()) & 0xC0) == 0x80) t.pop_back(); // whole UTF-8 characters
+        if (ImGui::CalcTextSize((t + "...").c_str()).x <= maxW) break;
+    }
+    return t.empty() ? std::string() : t + "...";
+}
+
+ImU32 Col(uint32_t rgb, float a = 1.0f) { return ImGui::GetColorU32(ColV(rgb, a)); }
+
 float RightAlignedX(const char* label)
 {
     return ImGui::GetContentRegionMax().x - ImGui::CalcTextSize(label).x - ImGui::GetStyle().FramePadding.x * 2;
@@ -90,7 +106,6 @@ EditorUi::EditorUi(PlayerPlugin& plugin, void* nativeWindow) : m_plugin(plugin),
     if (const char* tab = std::getenv("SCP_EDITOR_TAB"); tab && std::strcmp(tab, "cloud") == 0)
     {
         m_tab = Tab::Cloud;
-        m_selectTab = true;
     }
 }
 
@@ -201,48 +216,12 @@ void EditorUi::Frame()
     ImGui::SetNextWindowSize(vp->WorkSize);
     ImGui::Begin("##main", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
-
-    // one header line: name and version, the tabs, About at the right end
-    ImGui::PushFont(m_fontTitle);
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (ImGui::GetFrameHeight() - ImGui::GetFontSize()) * 0.5f - 1 * m_scale);
-    ImGui::TextUnformatted(SCP_NAME);
-    ImGui::PopFont();
-    ImGui::SameLine();
-    ImGui::PushFont(m_fontSmall);
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (ImGui::GetFrameHeight() - ImGui::GetFontSize()) * 0.5f);
-    ImGui::TextDisabled("v" SCP_VERSION);
-    ImGui::PopFont();
-    ImGui::SameLine(0, 24 * m_scale);
-    Tab shownTab = m_tab;
-    if (ImGui::BeginTabBar("##tabs"))
-    {
-        // A requested tab stays requested until it is the one shown (SetSelected may need a frame).
-        const bool select = m_selectTab;
-        const Tab wanted = m_tab;
-        auto tabFlags = [&](Tab t) { return select && wanted == t ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None; };
-        auto shown = [&](Tab t) {
-            if (select && wanted == t) m_selectTab = false;
-            if (!m_selectTab) m_tab = t;
-            shownTab = t;
-        };
-        if (ImGui::BeginTabItem("Instrument", nullptr, tabFlags(Tab::Instrument)))
-        {
-            shown(Tab::Instrument);
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem("sample.cloud", nullptr, tabFlags(Tab::Cloud)))
-        {
-            shown(Tab::Cloud);
-            ImGui::EndTabItem();
-        }
-        if (ImGui::TabItemButton("About", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip)) m_openAbout = true;
-        ImGui::EndTabBar();
-    }
+    DrawHeader();
 
     // the tab's page, and the output column (pan, volume, meter) beside it on every tab
     const float columnW = 112 * m_scale;
     ImGui::BeginChild("##page", ImVec2(-(columnW + ImGui::GetStyle().ItemSpacing.x), 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
-    if (shownTab == Tab::Instrument)
+    if (m_tab == Tab::Instrument)
         DrawInstrument();
     else
         DrawCloud();
@@ -258,90 +237,174 @@ void EditorUi::Frame()
     for (auto& a : actions) a();
 }
 
+void EditorUi::DrawHeader()
+{
+    // one line: name and version, the two pages, About at the right end; a rule under it
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float h = ImGui::GetFrameHeight();
+    const float y0 = ImGui::GetCursorScreenPos().y;
+    auto centeredText = [&](ImFont* font, uint32_t rgb, const char* text) {
+        ImGui::PushFont(font);
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const ImVec2 ts = ImGui::CalcTextSize(text);
+        ImGui::Dummy(ImVec2(ts.x, h));
+        dl->AddText(ImVec2(p.x, y0 + (h - ts.y) * 0.5f), ImGui::GetColorU32(ColV(rgb)), text);
+        ImGui::PopFont();
+    };
+    centeredText(m_fontTitle, kText, SCP_NAME);
+    ImGui::SameLine(0, 6 * m_scale);
+    centeredText(m_fontSmall, kTextDim, "v" SCP_VERSION);
+    ImGui::SameLine(0, 28 * m_scale);
+
+    // the pages: plain labels, the open one bright and underlined
+    auto page = [&](const char* label, Tab t) {
+        const ImVec2 ts = ImGui::CalcTextSize(label);
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float padX = 12 * m_scale;
+        ImGui::InvisibleButton(label, ImVec2(ts.x + padX * 2, h));
+        const bool on = m_tab == t;
+        if (ImGui::IsItemClicked()) m_tab = t;
+        const bool hovered = ImGui::IsItemHovered();
+        dl->AddText(ImVec2(p.x + padX, y0 + (h - ts.y) * 0.5f),
+                    ImGui::GetColorU32(ColV(on ? kText : kTextDim, on || hovered ? 1.0f : 0.85f)), label);
+        if (on)
+            dl->AddRectFilled(ImVec2(p.x + padX * 0.5f, y0 + h + 2 * m_scale), ImVec2(p.x + ts.x + padX * 1.5f, y0 + h + 4 * m_scale),
+                              ImGui::GetColorU32(ColV(kAccent)), 1 * m_scale);
+        else if (hovered)
+            dl->AddRectFilled(ImVec2(p.x + padX * 0.5f, y0 + h + 2 * m_scale), ImVec2(p.x + ts.x + padX * 1.5f, y0 + h + 4 * m_scale),
+                              ImGui::GetColorU32(ColV(kBorder)), 1 * m_scale);
+        ImGui::SameLine(0, 0);
+    };
+    page("Instrument", Tab::Instrument);
+    page("sample.cloud", Tab::Cloud);
+
+    // About: a quiet text button, it opens a dialog
+    ImGui::SameLine(RightAlignedX("About"));
+    ImGui::PushStyleColor(ImGuiCol_Button, ColV(kBg, 0.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ColV(kTextDim));
+    if (ImGui::Button("About")) m_openAbout = true;
+    ImGui::PopStyleColor(2);
+
+    const float ruleY = y0 + h + 4 * m_scale;
+    const ImVec2 wp = ImGui::GetWindowPos();
+    dl->AddLine(ImVec2(wp.x, ruleY), ImVec2(wp.x + ImGui::GetWindowWidth(), ruleY), ImGui::GetColorU32(ColV(kBorder)));
+    ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, ruleY + ImGui::GetStyle().ItemSpacing.y + 2 * m_scale));
+}
+
 void EditorUi::DrawInstrument()
 {
     const SfzEngine::Info info = m_plugin.Engine().GetInfo();
     const std::string assetId = m_plugin.AssetId();
+    const ImGuiStyle& st = ImGui::GetStyle();
 
-    // --- what is loaded: one line of buttons, one panel ---
+    // --- what is loaded, in one bar: Open, the name and its state, the actions on the right ---
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8 * m_scale, 7 * m_scale));
+    ImGui::BeginChild("##instrument", ImVec2(0, ImGui::GetFrameHeight() + 14 * m_scale), ImGuiChildFlags_Borders,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
     if (ImGui::Button("Open SFZ...")) m_pickRequested = true; // the modal dialog runs outside the frame
-    if (!info.path.empty())
-    {
-        ImGui::SameLine();
-        if (ImGui::Button("Reload")) m_plugin.LoadSfz(info.path, assetId);
-        ImGui::SameLine();
-        if (ImGui::Button("Unload")) m_plugin.LoadSfz(std::string());
-    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Open an .sfz file. You can also drop one on the window.");
     ImGui::SameLine();
-    if (ImGui::Button("Browse sample.cloud"))
-    {
-        m_tab = Tab::Cloud;
-        m_selectTab = true;
-    }
 
-    ImGui::BeginChild("##instrument", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
-    if (info.path.empty())
-    {
-        ImGui::TextDisabled("No instrument loaded.");
-        ImGui::PushFont(m_fontSmall);
-        ImGui::TextDisabled("Open an .sfz file, drop one here, or get one from the sample.cloud tab.");
+    const bool loaded = !info.path.empty();
+    const bool offerDownload = info.status == SfzEngine::Status::Failed && !assetId.empty();
+    auto buttonW = [&](const char* label) { return ImGui::CalcTextSize(label).x + st.FramePadding.x * 2; };
+    float rightW = 0;
+    if (loaded) rightW += buttonW("Reload") + buttonW("Unload") + st.ItemSpacing.x * 2;
+    if (!assetId.empty()) rightW += buttonW("On sample.cloud") + st.ItemSpacing.x;
+    if (offerDownload) rightW += buttonW("Download again") + st.ItemSpacing.x;
+    const float areaW = ImGui::GetContentRegionAvail().x - rightW;
+    const float h = ImGui::GetFrameHeight();
+    const float y0 = ImGui::GetCursorScreenPos().y;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    auto text = [&](ImFont* font, uint32_t rgb, const std::string& s, float maxW) {
+        ImGui::PushFont(font);
+        const std::string shown = Ellipsize(s, maxW);
+        const ImVec2 ts = ImGui::CalcTextSize(shown.c_str());
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::Dummy(ImVec2(ts.x, h));
+        dl->AddText(ImVec2(p.x, y0 + (h - ts.y) * 0.5f), Col(rgb), shown.c_str());
         ImGui::PopFont();
-    }
+        return ImGui::IsItemHovered();
+    };
+
+    if (!loaded)
+        text(m_fontSmall, kTextDim, "No instrument loaded. Open an .sfz file, drop one here, or pick one on the sample.cloud page.", areaW);
     else
     {
-        ImGui::PushFont(m_fontTitle);
-        ImGui::TextUnformatted(FileNameOf(info.path).c_str());
-        ImGui::PopFont();
-        ImGui::PushFont(m_fontSmall);
-        ImGui::SameLine();
-        ImGui::AlignTextToFramePadding();
+        std::string status;
+        uint32_t statusColor = kTextDim;
         switch (info.status)
         {
-        case SfzEngine::Status::Loading: ImGui::TextColored(ColV(kWarn), "Loading..."); break;
+        case SfzEngine::Status::Loading: status = "Loading..."; statusColor = kWarn; break;
         case SfzEngine::Status::Ready:
-            ImGui::TextColored(ColV(kOk), "%d regions, %d groups, %zu samples", info.regions, info.groups, info.preloadedSamples);
+            status = std::to_string(info.regions) + " regions, " + std::to_string(info.preloadedSamples) + " samples";
+            statusColor = kOk;
             break;
-        case SfzEngine::Status::Failed: ImGui::TextColored(ColV(kError), "Failed: %s", info.error.c_str()); break;
+        case SfzEngine::Status::Failed: status = "Failed: " + info.error; statusColor = kError; break;
         case SfzEngine::Status::Empty: break;
         }
-        if (!assetId.empty())
+        std::string opcodes;
+        for (size_t i = 0; i < info.unknownOpcodes.size(); ++i) opcodes += (i ? ", " : "") + info.unknownOpcodes[i];
+        const std::string warn = info.unknownOpcodes.empty() ? std::string() : std::to_string(info.unknownOpcodes.size()) + " unsupported opcodes";
+
+        ImGui::PushFont(m_fontSmall);
+        const float statusW = ImGui::CalcTextSize(status.c_str()).x, warnW = ImGui::CalcTextSize(warn.c_str()).x;
+        ImGui::PopFont();
+        const float gap = 10 * m_scale;
+        const float nameW = std::max(60 * m_scale, areaW - std::min(statusW, areaW * 0.45f) - (warn.empty() ? 0 : warnW + gap) - gap * 2);
+        const std::string name = FileNameOf(info.path);
+        if (text(m_fontTitle, kText, name, nameW))
+            ImGui::SetTooltip("%s%s", assetId.empty() ? "" : "From sample.cloud: ", info.path.c_str());
+        ImGui::SameLine(0, gap);
+        const float statusMax = std::max(0.0f, ImGui::GetContentRegionAvail().x - rightW - (warn.empty() ? 0 : warnW + gap) - gap);
+        if (text(m_fontSmall, statusColor, status, statusMax) && info.status == SfzEngine::Status::Failed)
+            ImGui::SetTooltip("%s", info.error.c_str());
+        if (!warn.empty())
         {
-            ImGui::SameLine(RightAlignedX("View on sample.cloud") + ImGui::GetStyle().FramePadding.x);
-            if (ImGui::SmallButton("View on sample.cloud")) platform::OpenUrl(CloudSession::AssetPageUrl(assetId).c_str());
+            ImGui::SameLine(0, gap);
+            if (text(m_fontSmall, kWarn, warn, warnW + 1))
+            {
+                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30);
+                ImGui::SetTooltip("Opcodes this player ignores:\n%s", opcodes.c_str());
+                ImGui::PopTextWrapPos();
+            }
         }
-        ImGui::PushStyleColor(ImGuiCol_Text, ColV(kTextDim));
-        ImGui::TextWrapped("%s%s", assetId.empty() ? "" : "From sample.cloud: ", info.path.c_str());
-        ImGui::PopStyleColor();
-        if (info.status == SfzEngine::Status::Failed && !assetId.empty())
+    }
+
+    if (rightW > 0)
+    {
+        ImGui::SameLine(ImGui::GetContentRegionMax().x - rightW + st.ItemSpacing.x);
+        if (offerDownload)
         {
-            // A project from another machine: the program is not in this library yet.
-            ImGui::PopFont();
-            if (AccentButton("Download it from sample.cloud"))
+            // a project from another machine: the program is not in this library yet
+            if (AccentButton("Download again"))
             {
                 const std::string title = FileNameOf(info.path);
                 m_actions.push_back([this, assetId, title] { m_plugin.Cloud().Get(samplecloud::Target::Asset(assetId), title); });
             }
-            ImGui::PushFont(m_fontSmall);
+            ImGui::SameLine();
         }
-        if (!info.unknownOpcodes.empty())
+        if (!assetId.empty())
         {
-            std::string list;
-            for (size_t i = 0; i < info.unknownOpcodes.size() && i < 12; ++i)
-            {
-                if (i) list += ", ";
-                list += info.unknownOpcodes[i];
-            }
-            if (info.unknownOpcodes.size() > 12) list += ", ...";
-            ImGui::TextColored(ColV(kWarn), "Unsupported opcodes: %s", list.c_str());
+            if (ImGui::Button("On sample.cloud")) platform::OpenUrl(CloudSession::AssetPageUrl(assetId).c_str());
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Open this program's page in the browser");
+            ImGui::SameLine();
         }
-        ImGui::PopFont();
+        if (loaded)
+        {
+            if (ImGui::Button("Reload")) m_plugin.LoadSfz(info.path, assetId);
+            ImGui::SameLine();
+            if (ImGui::Button("Unload")) m_plugin.LoadSfz(std::string());
+        }
     }
     ImGui::EndChild();
     if (m_plugin.CloudIfStarted()) DrawInstallStatus();
 
-    // --- sound shaping, then the keyboard below, filling the rest ---
+    // --- sound shaping, then the keyboard below: the modules take what the keyboard leaves ---
     const float avail = ImGui::GetContentRegionAvail().y;
-    const float modulesH = std::clamp(avail * 0.52f, 150.0f * m_scale, 210.0f * m_scale);
+    const float keyboardH = std::max(150.0f * m_scale, std::min(avail * 0.48f, 300.0f * m_scale));
+    const float modulesH = std::clamp(avail - keyboardH - st.ItemSpacing.y, 170.0f * m_scale, 280.0f * m_scale);
     DrawModules(modulesH);
     const KeyMap* map = info.status == SfzEngine::Status::Ready ? info.keyMap.get() : nullptr;
     DrawKeyboard(map, ImGui::GetContentRegionAvail().y);
@@ -362,7 +425,6 @@ double FromPos(clap_id id, float pos)
     const ParamSpec& p = Param(id);
     return p.min + double(std::clamp(pos, 0.0f, 1.0f)) * (p.max - p.min);
 }
-ImU32 Col(uint32_t rgb, float a = 1.0f) { return ImGui::GetColorU32(ColV(rgb, a)); }
 } // namespace
 
 float EditorUi::KnobWidth(float diameter) const
@@ -628,27 +690,87 @@ void EditorUi::DrawModules(float height)
     {
         ImGui::SameLine();
         const Fx& f = fx[i];
-        begin(f.id, f.title, weights[2 + i], m_plugin.ParamValue(f.mix) > 0.0005);
-        // three knobs in a row, at the bottom like the other modules' knobs; two rows only when the
-        // panel is too narrow for the values under three dials
-        const float textH = m_fontSmall->FontSize * 2 + 6 * m_scale;
-        const float top = ImGui::GetCursorPosY();
-        const float availH = ImGui::GetContentRegionMax().y - top;
-        const float cell = ImGui::GetContentRegionAvail().x / 3;
-        const float twoRowD = std::min(knobD, (availH - textH * 2 - 6 * m_scale) / 2);
-        if (cell < m_fontSmall->FontSize * 3.4f && twoRowD >= 22 * m_scale)
+        const float mix = float(m_plugin.ParamValue(f.mix));
+        const bool on = mix > 0.0005f;
+        begin(f.id, f.title, weights[2 + i], on);
+
+        // a picture of what it does, like the envelope and filter screens; dim while the mix is 0
+        auto [p, size] = screen(graphH);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float pad = 5 * m_scale;
+        const float x0 = p.x + pad, w = size.x - pad * 2, yt = p.y + pad, h = size.y - pad * 2, yb = yt + h;
+        const float alpha = on ? 1.0f : 0.35f;
+        dl->PushClipRect(p, ImVec2(p.x + size.x, p.y + size.y), true);
+        if (f.mix == kParamChorusMix)
         {
-            const float gapY = std::max(0.0f, (availH - (textH + twoRowD) * 2) / 3);
-            ImGui::SetCursorPosY(top + gapY);
-            knobRow({{f.a, f.la}, {f.b, f.lb}}, true, twoRowD);
-            ImGui::SetCursorPosY(top + gapY * 2 + textH + twoRowD);
-            knobRow({{f.mix, "Mix"}}, true, twoRowD);
+            // the two delay sweeps, a quarter turn apart, over two seconds
+            const float rate = float(ToUnits(kParamChorusRate, m_plugin.ParamValue(kParamChorusRate)));
+            const float depth = float(m_plugin.ParamValue(kParamChorusDepth));
+            const float amp = h * 0.45f * std::max(0.04f, depth);
+            constexpr int kPoints = 120;
+            for (int c = 1; c >= 0; --c)
+            {
+                ImVec2 pts[kPoints];
+                for (int k = 0; k < kPoints; ++k)
+                {
+                    const float t = float(k) / (kPoints - 1);
+                    pts[k] = ImVec2(x0 + t * w, yt + h * 0.5f - amp * std::sin(6.2831853f * (rate * 2.0f * t + 0.25f * float(c))));
+                }
+                dl->AddPolyline(pts, kPoints, Col(c ? kAccentLight : kAccent, alpha * (c ? 0.5f : 1.0f)), ImDrawFlags_None, 1.6f * m_scale);
+            }
+        }
+        else if (f.mix == kParamDelayMix)
+        {
+            // the note, then its repeats fading by the feedback
+            const float time = float(ToUnits(kParamDelayTime, m_plugin.ParamValue(kParamDelayTime)));
+            const float fb = 0.9f * float(m_plugin.ParamValue(kParamDelayFeedback));
+            const float window = std::clamp(time * 6.0f, 0.6f, 4.0f);
+            const float barW = std::max(2.0f * m_scale, w * 0.012f);
+            dl->AddRectFilled(ImVec2(x0, yt), ImVec2(x0 + barW, yb), Col(kTextDim, alpha * 0.8f), 1);
+            float level = 0.85f;
+            for (int n = 1; n < 64 && level > 0.02f; ++n)
+            {
+                const float x = x0 + w * (time * float(n) / window);
+                if (x > x0 + w) break;
+                dl->AddRectFilled(ImVec2(x, yb - h * level), ImVec2(x + barW, yb), Col(kAccent, alpha), 1);
+                level *= fb;
+            }
         }
         else
         {
-            toBottom(3, knobD);
-            knobRow({{f.a, f.la}, {f.b, f.lb}, {f.mix, "Mix"}}, true, knobD);
+            // the tail in dB over three seconds: its length follows the size, its color the tone
+            const float size01 = float(m_plugin.ParamValue(kParamReverbSize));
+            const float tone = float(m_plugin.ParamValue(kParamReverbTone));
+            const float g = 0.7f + 0.28f * size01;
+            const float rt60 = -3.0f * 0.0306f / std::log10(g); // Freeverb's combs average ~30 ms
+            const ImVec4 dark = ColV(0x075985), bright = ColV(kAccentLight);
+            const ImVec4 cv(dark.x + (bright.x - dark.x) * tone, dark.y + (bright.y - dark.y) * tone, dark.z + (bright.z - dark.z) * tone, alpha);
+            const ImU32 color = ImGui::GetColorU32(cv);
+            const float step = std::max(2.0f, 2.5f * m_scale);
+            uint32_t seed = 0x9E3779B9u;
+            for (float x = 0; x < w; x += step)
+            {
+                const float t = 3.0f * x / w;
+                const float db = -60.0f * t / rt60;
+                if (db < -60.0f) break;
+                seed = seed * 1664525u + 1013904223u;
+                const float jitter = 0.65f + 0.35f * float(seed >> 8) / float(1u << 24);
+                const float level = (1.0f + db / 60.0f) * jitter;
+                dl->AddLine(ImVec2(x0 + x, yb), ImVec2(x0 + x, yb - h * level), color, 1.0f * m_scale);
+            }
         }
+        dl->PopClipRect();
+        if (!on)
+        {
+            ImGui::PushFont(m_fontSmall);
+            const char* t = "Off: turn Mix up";
+            const ImVec2 ts = ImGui::CalcTextSize(t);
+            if (ts.x < size.x - 8 * m_scale) dl->AddText(ImVec2(p.x + (size.x - ts.x) * 0.5f, p.y + (size.y - ts.y) * 0.5f), Col(kTextDim), t);
+            ImGui::PopFont();
+        }
+
+        toBottom(3, knobD);
+        knobRow({{f.a, f.la}, {f.b, f.lb}, {f.mix, "Mix"}}, true, knobD);
         ImGui::EndChild();
     }
     ImGui::PopStyleVar();
@@ -1196,20 +1318,93 @@ void EditorUi::DrawCloud()
     cloud.Read([&](const CloudSession::View& v) {
         const bool signedIn = v.account == CloudSession::Account::SignedIn;
 
-        // --- account row ---
+        // --- one toolbar: Catalog / My library, the search, the account at the right end ---
+        const ImGuiStyle& st = ImGui::GetStyle();
+        auto buttonW = [&](const char* label) { return ImGui::CalcTextSize(label).x + st.FramePadding.x * 2; };
+        const std::string userLabel = (v.userName.empty() ? std::string("Account") : v.userName) + "     "; // room for the menu arrow
+        float accountW = 0;
+        switch (v.account)
+        {
+        case CloudSession::Account::Checking: accountW = ImGui::CalcTextSize("Checking account...").x; break;
+        case CloudSession::Account::SignedOut: accountW = buttonW("Sign in"); break;
+        case CloudSession::Account::SigningIn: accountW = buttonW("Cancel sign-in"); break;
+        case CloudSession::Account::SignedIn: accountW = buttonW(userLabel.c_str()); break;
+        }
+
+        // the mode: two joined buttons, the current one lit
+        {
+            static const char* const modes[] = {"Catalog", "My library"};
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2 * m_scale, st.ItemSpacing.y));
+            for (int i = 0; i < 2; ++i)
+            {
+                if (i) ImGui::SameLine();
+                const bool on = int(m_cloudMode) == i;
+                if (on)
+                {
+                    ImGui::PushStyleColor(ImGuiCol_Button, ColV(kAccentDark));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ColV(0x075985));
+                    ImGui::PushStyleColor(ImGuiCol_Text, ColV(kAccentLight));
+                }
+                if (ImGui::Button(modes[i])) m_cloudMode = CloudMode(i);
+                if (on) ImGui::PopStyleColor(3);
+            }
+            ImGui::PopStyleVar();
+        }
+        ImGui::SameLine();
+        if (m_cloudMode == CloudMode::Catalog)
+        {
+            const float searchBtnW = buttonW("Search");
+            ImGui::SetNextItemWidth(std::max(80.0f * m_scale, ImGui::GetContentRegionAvail().x - searchBtnW - accountW - st.ItemSpacing.x * 3));
+            const bool enter = ImGui::InputTextWithHint("##search", "Search instruments: piano, strings, 808...", m_search, sizeof m_search,
+                                                        ImGuiInputTextFlags_EnterReturnsTrue);
+            ImGui::SameLine();
+            if (ImGui::Button("Search") || enter) StartSearch();
+            if (!m_initialSearch && !v.searched && !v.searching)
+            {
+                m_initialSearch = true;
+                StartSearch();
+            }
+        }
+        else if (signedIn && !v.libraryLoaded && !v.libraryLoading && v.libraryError.empty())
+            m_actions.push_back([cp] { cp->LoadLibrary(); });
+
+        ImGui::SameLine(ImGui::GetContentRegionMax().x - accountW);
         switch (v.account)
         {
         case CloudSession::Account::Checking:
             ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled("Checking your sample.cloud account...");
+            ImGui::TextDisabled("Checking account...");
             break;
         case CloudSession::Account::SignedOut:
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled("Search is open to everyone. Sign in to download.");
-            ImGui::SameLine(RightAlignedX("Sign in"));
             if (AccentButton("Sign in")) m_actions.push_back([cp] { cp->SignIn(); });
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("Search is open to everyone. Sign in to download.");
             break;
         case CloudSession::Account::SigningIn:
+            if (ImGui::Button("Cancel sign-in")) m_actions.push_back([cp] { cp->CancelSignIn(); });
+            break;
+        case CloudSession::Account::SignedIn:
+            if (ImGui::Button(userLabel.c_str())) ImGui::OpenPopup("##account");
+            {
+                // a small down arrow in the button's right padding: it opens a menu
+                const ImVec2 r = ImGui::GetItemRectMax();
+                const float a = 4 * m_scale, cx = r.x - st.FramePadding.x - a, cy = (ImGui::GetItemRectMin().y + r.y) * 0.5f;
+                ImGui::GetWindowDrawList()->AddTriangleFilled(ImVec2(cx - a, cy - a * 0.5f), ImVec2(cx + a, cy - a * 0.5f), ImVec2(cx, cy + a * 0.6f),
+                                                              Col(kTextDim));
+            }
+            if (ImGui::BeginPopup("##account"))
+            {
+                ImGui::TextDisabled("Signed in to sample.cloud as");
+                ImGui::TextUnformatted(v.userName.empty() ? "you" : v.userName.c_str());
+                ImGui::Separator();
+                if (ImGui::Selectable("Sign out")) m_actions.push_back([cp] { cp->SignOut(); });
+                ImGui::EndPopup();
+            }
+            break;
+        }
+
+        // signing in: the code to confirm, on its own line while it lasts
+        if (v.account == CloudSession::Account::SigningIn)
+        {
             if (v.userCode.empty())
             {
                 ImGui::AlignTextToFramePadding();
@@ -1238,17 +1433,6 @@ void EditorUi::DrawCloud()
                 ImGui::SameLine();
                 if (ImGui::Button("Copy code")) ImGui::SetClipboardText(v.userCode.c_str());
             }
-            ImGui::SameLine(RightAlignedX("Cancel"));
-            if (ImGui::Button("Cancel##signin")) m_actions.push_back([cp] { cp->CancelSignIn(); });
-            break;
-        case CloudSession::Account::SignedIn:
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled("Signed in as");
-            ImGui::SameLine();
-            ImGui::TextUnformatted(v.userName.empty() ? "you" : v.userName.c_str());
-            ImGui::SameLine(RightAlignedX("Sign out"));
-            if (ImGui::Button("Sign out")) m_actions.push_back([cp] { cp->SignOut(); });
-            break;
         }
         if (!v.accountMessage.empty())
         {
@@ -1256,28 +1440,6 @@ void EditorUi::DrawCloud()
             ImGui::TextColored(ColV(kWarn), "%s", v.accountMessage.c_str());
             ImGui::PopFont();
         }
-
-        // --- mode and search ---
-        if (ImGui::RadioButton("Catalog", m_cloudMode == CloudMode::Catalog)) m_cloudMode = CloudMode::Catalog;
-        ImGui::SameLine();
-        if (ImGui::RadioButton("My library", m_cloudMode == CloudMode::Library)) m_cloudMode = CloudMode::Library;
-        if (m_cloudMode == CloudMode::Catalog)
-        {
-            ImGui::SameLine();
-            const float searchBtnW = ImGui::CalcTextSize("Search").x + ImGui::GetStyle().FramePadding.x * 2;
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - searchBtnW - ImGui::GetStyle().ItemSpacing.x);
-            const bool enter = ImGui::InputTextWithHint("##search", "Search instruments: piano, strings, 808...", m_search, sizeof m_search,
-                                                        ImGuiInputTextFlags_EnterReturnsTrue);
-            ImGui::SameLine();
-            if (ImGui::Button("Search") || enter) StartSearch();
-            if (!m_initialSearch && !v.searched && !v.searching)
-            {
-                m_initialSearch = true;
-                StartSearch();
-            }
-        }
-        else if (signedIn && !v.libraryLoaded && !v.libraryLoading && v.libraryError.empty())
-            m_actions.push_back([cp] { cp->LoadLibrary(); });
 
         // --- list ---
         const float statusH = (v.installing || !v.installMessage.empty()) ? ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y : 0.0f;

@@ -47,6 +47,7 @@ private:
         Library,
     };
 
+    void DrawHeader();
     void DrawInstrument();
     void DrawModules(float height);
     void DrawKeyboard(const KeyMap* map, float height);
@@ -78,7 +79,6 @@ private:
     bool m_pickRequested = false;
 
     Tab m_tab = Tab::Instrument;
-    bool m_selectTab = false; ///< select m_tab in the tab bar on the next frame
     CloudMode m_cloudMode = CloudMode::Catalog;
     char m_search[256] = {};
     CloudSession::SearchFilters m_filters; ///< what the next search asks for

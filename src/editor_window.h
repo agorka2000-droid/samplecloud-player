@@ -21,9 +21,9 @@ class EditorWindow
 public:
     /// Default and minimum size in logical pixels (multiplied by the GUI scale).
     static constexpr uint32_t kDefaultWidth = 1120;
-    static constexpr uint32_t kDefaultHeight = 700;
-    static constexpr uint32_t kMinWidth = 800;
-    static constexpr uint32_t kMinHeight = 580;
+    static constexpr uint32_t kDefaultHeight = 640;
+    static constexpr uint32_t kMinWidth = 960;
+    static constexpr uint32_t kMinHeight = 540;
 
     /// The CLAP window API of this platform (CLAP_WINDOW_API_WIN32, ...), or nullptr if none.
     static const char* PlatformApi();
