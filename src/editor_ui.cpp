@@ -20,6 +20,7 @@
 #include <cstring>
 #include <filesystem>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -233,6 +234,11 @@ void EditorUi::ApplyThemeColors()
 
 void EditorUi::RunDeferredActions()
 {
+    if (!m_openUrl.empty())
+    {
+        platform::OpenUrl(m_openUrl.c_str());
+        m_openUrl.clear();
+    }
     if (!m_openFolder.empty())
     {
         const std::string folder = std::move(m_openFolder);
@@ -296,7 +302,7 @@ void EditorUi::Frame()
     if (m_tab == Tab::Instrument)
     {
         const float avail = ImGui::GetContentRegionAvail().y;
-        const float barH = ImGui::GetFrameHeight() + 14 * m_scale + sp.y;
+        const float barH = InstrumentBarHeight() + sp.y;
         const float keyboardH = std::max(150.0f * m_scale, std::min((avail - barH) * 0.48f, 300.0f * m_scale));
         const float topH = std::max(barH + 170 * m_scale, std::min(avail - keyboardH - sp.y, barH + 280 * m_scale));
         ImGui::BeginChild("##page", ImVec2(-(columnW + sp.x), topH), ImGuiChildFlags_None,
@@ -406,108 +412,57 @@ void EditorUi::DrawInstrument()
     const std::string assetId = m_plugin.AssetId();
     const ImGuiStyle& st = ImGui::GetStyle();
 
-    // --- what is loaded, in one bar: Open, the name and its state, the actions on the right ---
+    // --- what is loaded: a display with the name, the credits and the numbers, buttons beside it ---
+    if (!assetId.empty()) m_plugin.Cloud().LoadAssetInfo(assetId); // author, links, license
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8 * m_scale, 7 * m_scale));
-    ImGui::BeginChild("##instrument", ImVec2(0, ImGui::GetFrameHeight() + 14 * m_scale), ImGuiChildFlags_Borders,
+    ImGui::BeginChild("##instrument", ImVec2(0, InstrumentBarHeight()), ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar();
     skin::PanelBackground(ImGui::GetStyle().ChildRounding, m_scale);
-    if (Button("Open SFZ...")) m_pickRequested = true; // the modal dialog runs outside the frame
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Open an .sfz file. You can also drop one on the window.");
-    ImGui::SameLine();
 
     const bool loaded = !info.path.empty();
     const bool offerDownload = info.status == SfzEngine::Status::Failed && !assetId.empty();
     auto buttonW = [&](const char* label) { return ImGui::CalcTextSize(label).x + st.FramePadding.x * 2; };
+    const ImVec2 origin = ImGui::GetCursorPos();
+    const float innerH = ImGui::GetContentRegionAvail().y;
+
+    // left: open, and reload / unload under it
+    const float leftW = std::max(buttonW("Open SFZ..."), buttonW("Reload") + buttonW("Unload") + st.ItemSpacing.x);
+    if (Button("Open SFZ...", ImVec2(leftW, 0))) m_pickRequested = true; // the modal dialog runs outside the frame
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Open an .sfz file. You can also drop one on the window.");
+    ImGui::BeginDisabled(!loaded);
+    const float halfW = (leftW - st.ItemSpacing.x) * 0.5f;
+    if (Button("Reload", ImVec2(halfW, 0))) m_plugin.LoadSfz(info.path, assetId);
+    ImGui::SameLine();
+    if (Button("Unload", ImVec2(halfW, 0))) m_plugin.LoadSfz(std::string());
+    ImGui::EndDisabled();
+
+    // right: the program's page, and Download again for a project from another machine
     float rightW = 0;
-    if (loaded) rightW += buttonW("Reload") + buttonW("Unload") + st.ItemSpacing.x * 2;
-    if (!assetId.empty()) rightW += buttonW("On sample.cloud") + st.ItemSpacing.x;
-    if (offerDownload) rightW += buttonW("Download again") + st.ItemSpacing.x;
-    const float areaW = ImGui::GetContentRegionAvail().x - rightW;
-    const float h = ImGui::GetFrameHeight();
-    const float y0 = ImGui::GetCursorScreenPos().y;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    auto text = [&](ImFont* font, uint32_t rgb, const std::string& s, float maxW) {
-        ImGui::PushFont(font);
-        const std::string shown = Ellipsize(s, maxW);
-        const ImVec2 ts = ImGui::CalcTextSize(shown.c_str());
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        ImGui::Dummy(ImVec2(ts.x, h));
-        dl->AddText(ImVec2(p.x, y0 + (h - ts.y) * 0.5f), Col(rgb), shown.c_str());
-        ImGui::PopFont();
-        return ImGui::IsItemHovered();
-    };
-
-    if (!loaded)
-        text(m_fontSmall, Th().textDim, "No instrument loaded. Open an .sfz file, drop one here, or pick one on the Browse page.", areaW);
-    else
-    {
-        std::string status;
-        uint32_t statusColor = Th().textDim;
-        switch (info.status)
-        {
-        case SfzEngine::Status::Loading: status = "Loading..."; statusColor = Th().warn; break;
-        case SfzEngine::Status::Ready:
-            status = std::to_string(info.regions) + " regions, " + std::to_string(info.preloadedSamples) + " samples";
-            statusColor = Th().ok;
-            break;
-        case SfzEngine::Status::Failed: status = "Failed: " + info.error; statusColor = Th().error; break;
-        case SfzEngine::Status::Empty: break;
-        }
-        std::string opcodes;
-        for (size_t i = 0; i < info.unknownOpcodes.size(); ++i) opcodes += (i ? ", " : "") + info.unknownOpcodes[i];
-        const std::string warn = info.unknownOpcodes.empty() ? std::string() : std::to_string(info.unknownOpcodes.size()) + " unsupported opcodes";
-
-        ImGui::PushFont(m_fontSmall);
-        const float statusW = ImGui::CalcTextSize(status.c_str()).x, warnW = ImGui::CalcTextSize(warn.c_str()).x;
-        ImGui::PopFont();
-        const float gap = 10 * m_scale;
-        const float nameW = std::max(60 * m_scale, areaW - std::min(statusW, areaW * 0.45f) - (warn.empty() ? 0 : warnW + gap) - gap * 2);
-        const std::string name = FileNameOf(info.path);
-        if (text(m_fontTitle, Th().text, name, nameW))
-            ImGui::SetTooltip("%s%s", assetId.empty() ? "" : "From sample.cloud: ", info.path.c_str());
-        ImGui::SameLine(0, gap);
-        const float statusMax = std::max(0.0f, ImGui::GetContentRegionAvail().x - rightW - (warn.empty() ? 0 : warnW + gap) - gap);
-        if (text(m_fontSmall, statusColor, status, statusMax) && info.status == SfzEngine::Status::Failed)
-            ImGui::SetTooltip("%s", info.error.c_str());
-        if (!warn.empty())
-        {
-            ImGui::SameLine(0, gap);
-            if (text(m_fontSmall, Th().warn, warn, warnW + 1))
-            {
-                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30);
-                ImGui::SetTooltip("Opcodes this player ignores:\n%s", opcodes.c_str());
-                ImGui::PopTextWrapPos();
-            }
-        }
-    }
-
+    if (!assetId.empty()) rightW = std::max(buttonW("On sample.cloud"), offerDownload ? buttonW("Download again") : 0.0f);
+    const float maxX = ImGui::GetContentRegionMax().x;
     if (rightW > 0)
     {
-        ImGui::SameLine(ImGui::GetContentRegionMax().x - rightW + st.ItemSpacing.x);
+        ImGui::SetCursorPos(ImVec2(maxX - rightW, origin.y));
+        if (Button("On sample.cloud", ImVec2(rightW, 0))) m_openUrl = CloudSession::AssetPageUrl(assetId);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Open this program's page in the browser");
         if (offerDownload)
         {
-            // a project from another machine: the program is not in this library yet
-            if (AccentButton("Download again"))
+            ImGui::SetCursorPosX(maxX - rightW);
+            if (AccentButton("Download again", ImVec2(rightW, 0)))
             {
                 const std::string title = FileNameOf(info.path);
                 m_actions.push_back([this, assetId, title] { m_plugin.Cloud().Get(samplecloud::Target::Asset(assetId), title); });
             }
-            ImGui::SameLine();
-        }
-        if (!assetId.empty())
-        {
-            if (Button("On sample.cloud")) platform::OpenUrl(CloudSession::AssetPageUrl(assetId).c_str());
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Open this program's page in the browser");
-            ImGui::SameLine();
-        }
-        if (loaded)
-        {
-            if (Button("Reload")) m_plugin.LoadSfz(info.path, assetId);
-            ImGui::SameLine();
-            if (Button("Unload")) m_plugin.LoadSfz(std::string());
         }
     }
+
+    // the display between them
+    const float gap = 10 * m_scale;
+    const ImVec2 winPos = ImGui::GetWindowPos();
+    const ImVec2 a(winPos.x + origin.x + leftW + gap, winPos.y + origin.y);
+    const ImVec2 b(winPos.x + maxX - (rightW > 0 ? rightW + gap : 0.0f), winPos.y + origin.y + innerH);
+    DrawInstrumentDisplay(info, assetId, a, b);
     ImGui::EndChild();
     if (m_plugin.CloudIfStarted()) DrawInstallStatus();
 
@@ -1138,6 +1093,190 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
     else
         ImGui::TextDisabled("Load an instrument to see its keys");
     ImGui::PopFont();
+}
+
+// ---- the instrument's display ---------------------------------------------------------------------
+
+float EditorUi::InstrumentBarHeight() const
+{
+    // two rows of buttons on the left fit three lines of text on the display
+    return ImGui::GetFrameHeight() * 2 + ImGui::GetStyle().ItemSpacing.y + 14 * m_scale;
+}
+
+float EditorUi::Link(ImDrawList* dl, ImVec2 pos, const std::string& text, const std::string& url, uint32_t rgb, const char* id)
+{
+    const ImVec2 ts = ImGui::CalcTextSize(text.c_str());
+    if (url.empty())
+    {
+        dl->AddText(pos, Col(rgb), text.c_str());
+        return ts.x;
+    }
+    ImGui::SetCursorScreenPos(pos);
+    ImGui::InvisibleButton(id, ImVec2(std::max(ts.x, 1.0f), ts.y));
+    const bool hot = ImGui::IsItemHovered();
+    if (ImGui::IsItemClicked()) m_openUrl = url;
+    dl->AddText(pos, Col(rgb, hot ? 1.0f : 0.92f), text.c_str());
+    // links are underlined faintly, fully on hover
+    dl->AddLine(ImVec2(pos.x, pos.y + ts.y), ImVec2(pos.x + ts.x, pos.y + ts.y), Col(rgb, hot ? 0.9f : 0.3f), 1.0f);
+    if (hot)
+    {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        ImGui::SetTooltip("%s", url.c_str());
+    }
+    return ts.x;
+}
+
+void EditorUi::DrawInstrumentDisplay(const SfzEngine::Info& info, const std::string& assetId, ImVec2 a, ImVec2 b)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float rounding = 4 * m_scale;
+    skin::ScreenBack(dl, a, b, rounding, m_scale);
+    dl->PushClipRect(a, b, true);
+    const float padX = 10 * m_scale, padY = 5 * m_scale;
+    const float x0 = a.x + padX, maxW = b.x - a.x - padX * 2;
+    float y = a.y + padY;
+
+    // what sample.cloud says about it, if it came from there
+    std::optional<samplecloud::Asset> asset;
+    if (!assetId.empty())
+        if (CloudSession* cloud = m_plugin.CloudIfStarted())
+            cloud->Read([&](const CloudSession::View& v) {
+                if (v.infoAssetId == assetId) asset = v.info;
+            });
+
+    const bool loaded = !info.path.empty();
+    const std::string name = asset && !asset->title.empty() ? asset->title : (loaded ? FileNameOf(info.path) : std::string("No instrument"));
+
+    // line 1: the name, and the state at the right
+    std::string state;
+    uint32_t stateColor = Th().screenText;
+    switch (info.status)
+    {
+    case SfzEngine::Status::Loading: state = "LOADING"; stateColor = Th().warn; break;
+    case SfzEngine::Status::Ready: state = "READY"; stateColor = Th().ok; break;
+    case SfzEngine::Status::Failed: state = "FAILED"; stateColor = Th().error; break;
+    case SfzEngine::Status::Empty: break;
+    }
+    ImGui::PushFont(m_fontSmall);
+    const float stateW = state.empty() ? 0.0f : ImGui::CalcTextSize(state.c_str()).x;
+    ImGui::PopFont();
+    ImGui::PushFont(m_fontTitle);
+    const std::string shownName = Ellipsize(name, maxW - stateW - 12 * m_scale);
+    dl->AddText(ImVec2(x0, y), Col(Th().screenLine), shownName.c_str());
+    const float titleH = ImGui::GetFontSize();
+    ImGui::SetCursorScreenPos(ImVec2(x0, y));
+    ImGui::InvisibleButton("##name", ImVec2(std::max(1.0f, ImGui::CalcTextSize(shownName.c_str()).x), titleH));
+    if (loaded && ImGui::IsItemHovered()) ImGui::SetTooltip("%s%s", assetId.empty() ? "" : "From sample.cloud: ", info.path.c_str());
+    ImGui::PopFont();
+
+    ImGui::PushFont(m_fontSmall);
+    const float lineH = ImGui::GetFontSize() + 3 * m_scale;
+    if (!state.empty())
+    {
+        // a lamp and the state, like a status LED
+        const ImVec2 sp(b.x - padX - stateW, y + (titleH - ImGui::GetFontSize()) * 0.5f);
+        const float r = 3 * m_scale;
+        dl->AddCircleFilled(ImVec2(sp.x - r - 5 * m_scale, sp.y + ImGui::GetFontSize() * 0.5f), r * 2.0f, Col(stateColor, 0.18f));
+        dl->AddCircleFilled(ImVec2(sp.x - r - 5 * m_scale, sp.y + ImGui::GetFontSize() * 0.5f), r, Col(stateColor));
+        dl->AddText(sp, Col(stateColor), state.c_str());
+    }
+    y += titleH + 3 * m_scale;
+
+    // line 2: who made it and under what terms, with links to them
+    const uint32_t textCol = Th().screenText, linkCol = Th().screenLine2;
+    float x = x0;
+    auto plain = [&](const std::string& t) {
+        dl->AddText(ImVec2(x, y), Col(textCol), t.c_str());
+        x += ImGui::CalcTextSize(t.c_str()).x;
+    };
+    if (!loaded)
+        plain("Open an .sfz file, drop one on the window, or pick one on the Browse page.");
+    else if (info.status == SfzEngine::Status::Failed)
+        plain(Ellipsize(info.error + (assetId.empty() ? std::string() : "  -  not in this library yet? Download it again."), maxW));
+    else if (asset)
+    {
+        const std::string by = !asset->author.empty() ? asset->author : asset->publisherName;
+        if (!by.empty())
+        {
+            plain("by ");
+            x += Link(dl, ImVec2(x, y), by, asset->authorUrl, linkCol, "##author");
+        }
+        if (asset->pack)
+        {
+            plain(by.empty() ? "" : "   ");
+            plain("from ");
+            x += Link(dl, ImVec2(x, y), asset->pack->title, asset->pack->sourceUrl, linkCol, "##pack");
+        }
+        if (asset->license)
+        {
+            plain("   ");
+            x += Link(dl, ImVec2(x, y), asset->license->title, asset->license->url, linkCol, "##license");
+            if (asset->license->attributionRequired) plain(", credit required");
+        }
+    }
+    else if (!assetId.empty())
+        plain("From sample.cloud");
+    else
+        plain(Ellipsize(info.path, maxW));
+    y += lineH;
+
+    // line 3: the numbers
+    if (info.status == SfzEngine::Status::Ready)
+    {
+        std::vector<std::pair<std::string, uint32_t>> parts;
+        parts.push_back({std::to_string(info.regions) + " regions", textCol});
+        if (info.sampleFiles > 0)
+        {
+            std::string files = std::to_string(info.sampleFiles) + (info.sampleFiles == 1 ? " sample" : " samples");
+            if (info.sampleBytes > 0) files += ", " + FormatSize(info.sampleBytes);
+            if (!info.sampleFormats.empty()) files += " " + info.sampleFormats;
+            parts.push_back({files, textCol});
+        }
+        if (info.missingSampleFiles > 0) parts.push_back({std::to_string(info.missingSampleFiles) + " missing", Th().error});
+        if (const KeyMap* map = info.keyMap.get(); map && !map->Empty())
+        {
+            int playing = 0, rr = 0;
+            for (const KeyInfo& k : map->keys)
+            {
+                if (k.regions > 0) playing++;
+                rr = std::max(rr, k.roundRobins);
+            }
+            parts.push_back({NoteName(map->lowest) + "-" + NoteName(map->highest) + ", " + std::to_string(playing) + " keys", textCol});
+            if (map->maxLayers > 1) parts.push_back({std::to_string(map->maxLayers) + " velocity layers", textCol});
+            if (rr > 1) parts.push_back({std::to_string(rr) + " round robins", textCol});
+        }
+        if (asset && asset->downloadSizeBytes > 0 && info.sampleBytes <= 0)
+            parts.push_back({FormatSize(asset->downloadSizeBytes) + " download", textCol});
+        if (!info.unknownOpcodes.empty()) parts.push_back({std::to_string(info.unknownOpcodes.size()) + " unsupported opcodes", Th().warn});
+        x = x0;
+        for (size_t i = 0; i < parts.size(); ++i)
+        {
+            const std::string t = (i ? "  \xC2\xB7  " : "") + parts[i].first;
+            const float w = ImGui::CalcTextSize(t.c_str()).x;
+            if (x + w > x0 + maxW) break; // what does not fit is left out
+            dl->AddText(ImVec2(x, y), Col(parts[i].second), t.c_str());
+            if (parts[i].second == Th().warn && !info.unknownOpcodes.empty())
+            {
+                ImGui::SetCursorScreenPos(ImVec2(x, y));
+                ImGui::InvisibleButton("##opcodes", ImVec2(w, ImGui::GetFontSize()));
+                if (ImGui::IsItemHovered())
+                {
+                    std::string opcodes;
+                    for (size_t k = 0; k < info.unknownOpcodes.size(); ++k) opcodes += (k ? ", " : "") + info.unknownOpcodes[k];
+                    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30);
+                    ImGui::SetTooltip("Opcodes this player ignores:\n%s", opcodes.c_str());
+                    ImGui::PopTextWrapPos();
+                }
+            }
+            x += w;
+        }
+    }
+    else if (info.status == SfzEngine::Status::Loading)
+        dl->AddText(ImVec2(x0, y), Col(textCol), "Reading the file and its samples...");
+    ImGui::PopFont();
+
+    dl->PopClipRect();
+    skin::ScreenGlass(dl, a, b, rounding, m_scale);
 }
 
 // ---- output: pan, volume fader, meter ------------------------------------------------------------

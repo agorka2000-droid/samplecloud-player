@@ -36,6 +36,10 @@ public:
         int masters = 0;
         int curves = 0;
         size_t preloadedSamples = 0;
+        int sampleFiles = 0;         ///< different sample files the regions play
+        int missingSampleFiles = 0;  ///< of them, not found on disk
+        int64_t sampleBytes = 0;     ///< what the found ones take on disk
+        std::string sampleFormats;   ///< "WAV", "FLAC, WAV", ...
         std::vector<std::string> unknownOpcodes;
         std::vector<std::pair<int, std::string>> keyLabels;
         std::shared_ptr<const KeyMap> keyMap; ///< set when status == Ready

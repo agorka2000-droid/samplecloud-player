@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
 namespace scp
 {
@@ -123,6 +126,69 @@ CloudSession::~CloudSession()
     m_accountJobs.Stop();
     m_searchJobs.Stop();
     m_libraryJobs.Stop();
+    m_infoJobs.Stop();
+}
+
+namespace
+{
+/// Where the catalog entry of an asset is kept for offline use; empty for an id that is not a plain
+/// word.
+std::filesystem::path AssetCachePath(const std::string& assetId)
+{
+    if (assetId.empty() || assetId.size() > 64) return {};
+    for (unsigned char c : assetId)
+        if (!std::isalnum(c) && c != '_' && c != '-') return {};
+    return sc::LocalLibrary::DefaultRoot().parent_path() / "cache" / "assets" / (assetId + ".json");
+}
+} // namespace
+
+void CloudSession::LoadAssetInfo(const std::string& assetId)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_view.infoAssetId == assetId) return;
+        m_view.infoAssetId = assetId;
+        m_view.info.reset();
+        m_view.infoLoading = !assetId.empty();
+    }
+    if (assetId.empty()) return;
+    m_infoJobs.Post([this, assetId] {
+        const std::filesystem::path cache = AssetCachePath(assetId);
+        auto publish = [&](std::optional<sc::Asset> a, bool done) {
+            Update([&](View& v) {
+                if (v.infoAssetId != assetId) return; // another program was loaded meanwhile
+                if (a) v.info = std::move(a);
+                if (done) v.infoLoading = false;
+            });
+        };
+        // the copy on disk first, so the display fills in at once and offline
+        if (!cache.empty())
+        {
+            std::ifstream in(cache, std::ios::binary);
+            std::stringstream ss;
+            ss << in.rdbuf();
+            const auto j = nlohmann::json::parse(ss.str(), nullptr, false);
+            if (j.is_object()) publish(sc::ParseAsset(j), false);
+        }
+        auto r = m_client->GetAsset(assetId);
+        if (r)
+        {
+            if (!cache.empty())
+            {
+                std::error_code ec;
+                std::filesystem::create_directories(cache.parent_path(), ec);
+                const auto tmp = std::filesystem::path(cache).concat(".tmp");
+                {
+                    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+                    out << r->raw.dump();
+                }
+                std::filesystem::rename(tmp, cache, ec);
+            }
+            publish(std::move(*r), true);
+        }
+        else
+            publish(std::nullopt, true);
+    });
 }
 
 std::string CloudSession::AssetPageUrl(const std::string& assetId) { return "https://sample.cloud/sounds/" + assetId; }

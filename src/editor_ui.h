@@ -4,6 +4,7 @@
 
 #include "cloud_session.h"
 #include "local_scan.h"
+#include "sfz_engine.h"
 
 #include <clap/clap.h>
 
@@ -12,6 +13,7 @@
 #include <string>
 #include <vector>
 
+struct ImDrawList;
 struct ImFont;
 struct ImVec2;
 
@@ -57,6 +59,11 @@ private:
 
     void DrawHeader();
     void DrawInstrument();
+    float InstrumentBarHeight() const;
+    /// The instrument's display: name, credits with links, numbers; a and b in screen space.
+    void DrawInstrumentDisplay(const SfzEngine::Info& info, const std::string& assetId, ImVec2 a, ImVec2 b);
+    /// Text that opens url when clicked (after the frame); returns its width.
+    float Link(ImDrawList* dl, ImVec2 pos, const std::string& text, const std::string& url, uint32_t rgb, const char* id);
     void DrawModules(float height);
     void DrawKeyboard(const KeyMap* map, float height);
     void DrawOutputColumn(float height);
@@ -97,6 +104,7 @@ private:
     char m_diskFilter[256] = {};
     std::string m_settingsError;
     bool m_pickRequested = false;
+    std::string m_openUrl; ///< opened in the browser after the frame
 
     Tab m_tab = Tab::Instrument;
     CloudMode m_cloudMode = CloudMode::Catalog;
