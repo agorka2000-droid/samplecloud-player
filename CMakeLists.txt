@@ -90,7 +90,7 @@ else()
     # (NSOpenPanel, NSWorkspace); src/linux/editor_window_x11.cpp (X11 child + OpenGL3),
     # src/linux/editor_platform_linux.cpp (xdg-desktop-portal / zenity, xdg-open).
     message(STATUS "SampleCloud Player: no editor on this platform yet - building without a GUI")
-    list(REMOVE_ITEM SCP_SOURCES src/editor_ui.cpp)
+    list(REMOVE_ITEM SCP_SOURCES src/editor_ui.cpp src/skin.cpp)
     list(APPEND SCP_SOURCES src/editor_window_none.cpp)
 endif()
 
