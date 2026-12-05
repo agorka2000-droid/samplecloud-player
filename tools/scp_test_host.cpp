@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -472,7 +473,17 @@ int main(int argcRaw, char** argvRaw)
     // Load the instrument the way a saved project does.
     render->set(plugin, CLAP_RENDER_OFFLINE);
     MemStream st;
-    st.data = "SampleCloudPlayer 1\npath=" + sfzPath.u8string() + "\nvolume=0\nasset=ast_test_round_trip\n";
+    // SCP_TEST_ASSET: a real sample.cloud id, to see the editor's display with its catalog entry
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv: read once, not kept
+#endif
+    const char* envAsset = std::getenv("SCP_TEST_ASSET");
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    const std::string testAsset = envAsset && *envAsset ? envAsset : "ast_test_round_trip";
+    st.data = "SampleCloudPlayer 1\npath=" + sfzPath.u8string() + "\nvolume=0\nasset=" + testAsset + "\n";
     Check(state->load(plugin, &st.in), "state.load with the SFZ path");
 
     Check(plugin->activate(plugin, kSampleRate, 1, kBlock), "activate");
@@ -554,7 +565,7 @@ int main(int argcRaw, char** argvRaw)
     MemStream saved;
     Check(state->save(plugin, &saved.out), "state.save");
     Check(saved.data.find(sfzPath.u8string()) != std::string::npos, "saved state contains the SFZ path");
-    Check(saved.data.find("asset=ast_test_round_trip") != std::string::npos, "saved state keeps the sample.cloud asset id");
+    Check(saved.data.find("asset=" + testAsset) != std::string::npos, "saved state keeps the sample.cloud asset id");
     Check(saved.data.find("\nreverb_mix=") != std::string::npos && saved.data.find("\nenv_attack=") != std::string::npos,
           "saved state has the effect and envelope parameters");
     double vol = 0;

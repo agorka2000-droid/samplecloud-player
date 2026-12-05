@@ -133,6 +133,11 @@ public:
         // programs of a downloaded pack, for the user to pick one
         std::string packTitle;
         std::vector<ProgramChoice> packPrograms;
+
+        // what sample.cloud says about the loaded program (author, links, license, size)
+        std::string infoAssetId;
+        std::optional<samplecloud::Asset> info;
+        bool infoLoading = false;
     };
 
     /// requestMainThread: asks the host for a main-thread callback (clap_host::request_callback);
@@ -161,6 +166,9 @@ public:
     void CancelInstall();
     void ClearPackPrograms();
     void ClearInstallMessage();
+    /// Gets the catalog entry of a program into View::info: from the cache on disk at once, then
+    /// fresh from sample.cloud. Cheap to call every frame with the same id.
+    void LoadAssetInfo(const std::string& assetId);
 
     /// Main thread: a downloaded program to load, as {path, assetId}.
     std::optional<std::pair<std::string, std::string>> TakeLoad();
@@ -185,7 +193,7 @@ private:
     std::atomic<bool> m_cancelInstall{false};
 
     // Last members: destroyed (stopped and joined) first.
-    LatestJobThread m_accountJobs, m_searchJobs, m_libraryJobs, m_installJobs;
+    LatestJobThread m_accountJobs, m_searchJobs, m_libraryJobs, m_installJobs, m_infoJobs;
 };
 
 } // namespace scp

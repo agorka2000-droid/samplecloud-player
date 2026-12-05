@@ -1,11 +1,50 @@
 #include "sfz_engine.h"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
+#include <set>
 #include <system_error>
 
 namespace scp
 {
+
+namespace
+{
+/// The sample files the regions play (paths relative to the .sfz's folder, default_path included):
+/// how many, how many are missing, their size on disk and formats.
+void CountSampleFiles(SfzEngine::Info& info, const std::vector<sfz::Sfizz::RegionSummary>& regions, const std::filesystem::path& folder)
+{
+    std::set<std::string> files;
+    for (const auto& r : regions)
+        if (!r.generator && !r.sample.empty()) files.insert(r.sample);
+    std::set<std::string> formats;
+    for (const std::string& f : files)
+    {
+        std::error_code ec;
+#if defined(__cpp_char8_t)
+        const std::filesystem::path rel(reinterpret_cast<const char8_t*>(f.c_str()));
+#else
+        const std::filesystem::path rel = std::filesystem::u8path(f);
+#endif
+        const std::filesystem::path p = rel.is_absolute() ? rel : folder / rel;
+        const auto size = std::filesystem::file_size(p, ec);
+        if (ec)
+        {
+            info.missingSampleFiles++;
+            continue;
+        }
+        info.sampleBytes += int64_t(size);
+        const auto u8 = p.extension().u8string();
+        std::string ext(u8.begin(), u8.end());
+        if (!ext.empty()) ext.erase(0, 1); // the dot
+        for (char& c : ext) c = char(std::toupper(static_cast<unsigned char>(c)));
+        if (!ext.empty()) formats.insert(ext);
+    }
+    info.sampleFiles = int(files.size());
+    for (const std::string& f : formats) info.sampleFormats += (info.sampleFormats.empty() ? "" : ", ") + f;
+}
+} // namespace
 
 SfzEngine::SfzEngine()
 {
@@ -125,7 +164,9 @@ void SfzEngine::DoLoad(const std::string& path)
             if (ok && info.regions > 0)
             {
                 info.status = Status::Ready;
-                info.keyMap = std::make_shared<KeyMap>(BuildKeyMap(m_synth.getRegionSummaries(), info.keyLabels));
+                const auto summaries = m_synth.getRegionSummaries();
+                info.keyMap = std::make_shared<KeyMap>(BuildKeyMap(summaries, info.keyLabels));
+                CountSampleFiles(info, summaries, fsPath.parent_path());
             }
             else
             {

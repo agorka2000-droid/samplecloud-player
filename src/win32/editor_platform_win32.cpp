@@ -134,9 +134,32 @@ std::optional<std::string> PickFolder(void* nativeParent, const std::string& tit
     return result;
 }
 
-void OpenFolder(const std::string& utf8Path)
+bool OpenFolder(const std::string& utf8Path)
 {
-    ShellExecuteW(nullptr, L"open", Utf8ToWide(utf8Path).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    const std::wstring path = Utf8ToWide(utf8Path);
+    std::error_code ec;
+    if (path.empty() || !fs::is_directory(fs::path(path), ec)) return false;
+    // ShellExecute needs COM on the calling thread, which a host may not have set up
+    const HRESULT coInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    AllowSetForegroundWindow(ASFW_ANY); // let the Explorer window come to the front
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof sei;
+    sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    sei.lpVerb = L"explore";
+    sei.lpFile = path.c_str();
+    sei.nShow = SW_SHOWNORMAL;
+    bool ok = ShellExecuteExW(&sei) != FALSE;
+    if (!ok)
+    {
+        // no "explore" verb registered: start Explorer on the folder
+        const std::wstring args = L"\"" + path + L"\"";
+        sei.lpVerb = nullptr;
+        sei.lpFile = L"explorer.exe";
+        sei.lpParameters = args.c_str();
+        ok = ShellExecuteExW(&sei) != FALSE;
+    }
+    if (SUCCEEDED(coInit)) CoUninitialize();
+    return ok;
 }
 
 std::vector<fs::path> UIFontFiles()
