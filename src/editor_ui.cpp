@@ -73,8 +73,12 @@ std::string FormatSize(int64_t bytes)
     char buf[32];
     if (bytes >= (int64_t(1) << 30))
         std::snprintf(buf, sizeof buf, "%.1f GB", double(bytes) / double(int64_t(1) << 30));
-    else
+    else if (bytes >= 10 * (int64_t(1) << 20))
         std::snprintf(buf, sizeof buf, "%.0f MB", double(bytes) / double(1 << 20));
+    else if (bytes >= (int64_t(1) << 20))
+        std::snprintf(buf, sizeof buf, "%.1f MB", double(bytes) / double(1 << 20));
+    else
+        std::snprintf(buf, sizeof buf, "%.0f KB", std::max(1.0, double(bytes) / 1024.0));
     return buf;
 }
 
@@ -504,6 +508,8 @@ void EditorUi::Switch(clap_id param, const char* const* labels, int count, float
 {
     ImGui::PushID(int(param) + 1000);
     const int current = int(m_plugin.ParamValue(param) + 0.5);
+    // centered on a regular frame line (module titles sit on one)
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (ImGui::GetFrameHeight() - (m_fontSmall->FontSize + 4 * m_scale)) * 0.5f);
     ImGui::PushFont(m_fontSmall);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2 * m_scale, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7 * m_scale, 2 * m_scale));
@@ -721,18 +727,20 @@ void EditorUi::DrawModules(float height)
         }
         else if (f.mix == kParamDelayMix)
         {
-            // the note, then its repeats fading by the feedback
+            // the note, then its repeats fading by the feedback, on a fixed 3 s scale; heights follow
+            // the mix like the chain does (0: dry only, 0.5: both full, 1: repeats only)
             const float time = float(ToUnits(kParamDelayTime, m_plugin.ParamValue(kParamDelayTime)));
             const float fb = 0.9f * float(m_plugin.ParamValue(kParamDelayFeedback));
-            const float window = std::clamp(time * 6.0f, 0.6f, 4.0f);
+            const float dry = std::min(1.0f, 2.0f * (1.0f - mix)), wet = std::min(1.0f, 2.0f * mix);
+            constexpr float kWindow = 3.0f;
             const float barW = std::max(2.0f * m_scale, w * 0.012f);
-            dl->AddRectFilled(ImVec2(x0, yt), ImVec2(x0 + barW, yb), Col(kTextDim, alpha * 0.8f), 1);
+            dl->AddRectFilled(ImVec2(x0, yb - h * std::max(dry, 0.02f)), ImVec2(x0 + barW, yb), Col(kTextDim, 0.8f), 1);
             float level = 0.85f;
-            for (int n = 1; n < 64 && level > 0.02f; ++n)
+            for (int n = 1; n < 160 && level > 0.02f; ++n)
             {
-                const float x = x0 + w * (time * float(n) / window);
+                const float x = x0 + w * (time * float(n) / kWindow);
                 if (x > x0 + w) break;
-                dl->AddRectFilled(ImVec2(x, yb - h * level), ImVec2(x + barW, yb), Col(kAccent, alpha), 1);
+                dl->AddRectFilled(ImVec2(x, yb - h * std::max(level * wet, 0.02f)), ImVec2(x + barW, yb), Col(kAccent, alpha), 1);
                 level *= fb;
             }
         }
@@ -755,7 +763,7 @@ void EditorUi::DrawModules(float height)
                 if (db < -60.0f) break;
                 seed = seed * 1664525u + 1013904223u;
                 const float jitter = 0.65f + 0.35f * float(seed >> 8) / float(1u << 24);
-                const float level = (1.0f + db / 60.0f) * jitter;
+                const float level = std::max(0.02f, (1.0f + db / 60.0f) * jitter * std::min(1.0f, 2.0f * mix));
                 dl->AddLine(ImVec2(x0 + x, yb), ImVec2(x0 + x, yb - h * level), color, 1.0f * m_scale);
             }
         }
@@ -875,16 +883,15 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
         m_mouseKey = -1;
     }
 
-    // colors: dark = silent; grey = a neighbour's sample, stretched; blue = a sample of its own;
-    // amber = keyswitch; green = down
+    // colors: a normal key plays, a dark one is silent; amber = keyswitch; green = down
     auto fill = [&](int k) -> ImU32 {
         const bool black = IsBlack(k);
         if (m_plugin.KeyDown(k) || k == m_mouseKey) return Col(black ? 0x16A34A : kOk);
         const KeyInfo* ki = map ? &map->keys[size_t(k)] : nullptr;
         if (ki && ki->keyswitch) return Col(black ? 0xB45309 : kWarn);
-        if (ki && ki->regions > 0) return ki->ownSample ? Col(black ? 0x0284C7 : 0x7DD3FC) : Col(black ? 0x4B5563 : 0xC7D0DC);
-        if (!map) return Col(black ? 0x111318 : 0xDDE1E8); // nothing loaded: a plain keyboard
-        return Col(black ? 0x111318 : 0x3A404C);
+        // every key that plays looks like a key; the ones recorded on get marks below
+        if (!map || (ki && ki->regions > 0)) return Col(black ? 0x2E3542 : 0xDDE1E8);
+        return Col(black ? 0x0B0D11 : 0x3A404C); // silent
     };
     const float round = 3 * m_scale;
     for (int k = lo; k <= hi; ++k)
@@ -903,22 +910,22 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
         if (hovered && under == k) dl->AddRectFilled(a, b, Col(0xFFFFFF, 0.15f), round, ImDrawFlags_RoundCornersBottom);
     }
 
-    // marks: a bar per velocity layer at the bottom of the key; octave names on the C keys
+    // marks on the keys a sample was recorded on; octave names under the C keys
     ImGui::PushFont(m_fontSmall);
     for (int k = lo; k <= hi; ++k)
     {
         const bool black = IsBlack(k);
         const float x = keyX[size_t(k)], w = black ? bw : ww, bottom = black ? p.y + bh : p.y + kbH;
         const KeyInfo* ki = map ? &map->keys[size_t(k)] : nullptr;
-        if (ki && ki->velocityLayers > 1 && w >= 6 * m_scale)
+        if (ki && ki->regions > 0 && ki->ownSample && w >= 5 * m_scale)
         {
-            // one thin bar per velocity layer (up to 8), stacked at the bottom of the key
-            const int n = std::min(ki->velocityLayers, 8);
-            const float bar = std::max(1.0f, 1.5f * m_scale);
+            // recorded on this key: blue bars at its bottom, one per velocity layer (up to 8)
+            const int n = std::clamp(ki->velocityLayers, 1, 8);
+            const float bar = std::max(2.0f, 2.5f * m_scale), step = bar + std::max(1.0f, 1.5f * m_scale);
             for (int i = 0; i < n; ++i)
             {
-                const float y = bottom - 4 * m_scale - float(i) * bar * 2;
-                dl->AddRectFilled(ImVec2(x + w * 0.3f, y - bar), ImVec2(x + w * 0.7f, y), Col(black ? 0xE0F2FE : 0x0C4A6E, 0.8f));
+                const float y = bottom - 4 * m_scale - float(i) * step;
+                dl->AddRectFilled(ImVec2(x + w * 0.22f, y - bar), ImVec2(x + w * 0.78f, y), Col(black ? 0x7DD3FC : 0x0284C7), 1);
             }
         }
         if (!black && k % 12 == 0)
@@ -971,8 +978,20 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
         ImGui::TextDisabled("%s", text);
         ImGui::SameLine(0, 16 * m_scale);
     };
-    swatch(0x7DD3FC, "Own sample");
-    swatch(0xC7D0DC, "Neighbour's sample, retuned");
+    {
+        // the mark itself: bars as on a key
+        const ImVec2 sp = ImGui::GetCursorScreenPos();
+        const float s = ImGui::GetFontSize() * 0.9f, bar = std::max(2.0f, 2.5f * m_scale), step = bar + 1.5f * m_scale;
+        const float y = sp.y + (ImGui::GetFrameHeight() + 3 * step) * 0.5f;
+        for (int i = 0; i < 3; ++i)
+            dl->AddRectFilled(ImVec2(sp.x, y - float(i) * step - bar), ImVec2(sp.x + s, y - float(i) * step), Col(0x38BDF8), 1);
+        ImGui::Dummy(ImVec2(s, ImGui::GetFrameHeight()));
+        ImGui::SameLine(0, 5 * m_scale);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Sample recorded on this key, a bar per velocity layer");
+        ImGui::SameLine(0, 16 * m_scale);
+    }
+    swatch(0x3A404C, "Silent");
     swatch(kWarn, "Keyswitch");
     swatch(kOk, "Playing");
     ImGui::AlignTextToFramePadding();
@@ -984,8 +1003,8 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
             sounding += k.regions > 0 ? 1 : 0;
             own += k.regions > 0 && k.ownSample ? 1 : 0;
         }
-        ImGui::TextDisabled("%d keys sound, %d with their own sample%s", sounding, own,
-                            map->maxLayers > 1 ? (", up to " + std::to_string(map->maxLayers) + " velocity layers (bars)").c_str() : "");
+        ImGui::TextDisabled("%d keys play, %d recorded%s", sounding, own,
+                            map->maxLayers > 1 ? (", up to " + std::to_string(map->maxLayers) + " layers").c_str() : "");
     }
     else
         ImGui::TextDisabled("Load an instrument to see its keys");
@@ -1505,12 +1524,13 @@ void EditorUi::DrawCloud()
                     StartSearch();
                 }
             }
-            if (ImGui::BeginTable("##results", 4, tableFlags, ImVec2(0, -statusH)))
+            if (ImGui::BeginTable("##results", 5, tableFlags, ImVec2(0, -statusH)))
             {
                 ImGui::TableSetupScrollFreeze(0, 1);
                 ImGui::TableSetupColumn("Program", ImGuiTableColumnFlags_WidthStretch, 3.0f);
                 ImGui::TableSetupColumn("Pack", ImGuiTableColumnFlags_WidthStretch, 2.0f);
                 ImGui::TableSetupColumn("License", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("CC BY-SA 4.0").x);
+                ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("1000 MB").x);
                 ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, actionW);
                 ImGui::TableHeadersRow();
                 for (size_t i = 0; i < v.results.size(); ++i)
@@ -1545,6 +1565,14 @@ void EditorUi::DrawCloud()
                     ImGui::PushFont(m_fontSmall);
                     ImGui::TextUnformatted(a.license ? a.license->title.c_str() : "");
                     ImGui::PopFont();
+                    ImGui::TableNextColumn();
+                    // what Load downloads: a program with all its samples
+                    ImGui::AlignTextToFramePadding();
+                    if (a.downloadSizeBytes > 0)
+                    {
+                        ImGui::TextDisabled("%s", FormatSize(a.downloadSizeBytes).c_str());
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("Download size, with every sample it plays");
+                    }
                     ImGui::TableNextColumn();
                     if (a.id == loadedAsset)
                     {
