@@ -863,6 +863,25 @@ int main(int argcRaw, char** argvRaw)
     Check(backRms > one * 0.3, "mono brings back the key still held");
     renderNote({{kParamPlayMode, 0}}, 0.1);
 
+    // SCP_TEST_PARAMS="8=0.6;12=0.4": parameters (CLAP ids, plain values) set before the editor
+    // opens, for screenshots with the sections in use
+#pragma warning(suppress : 4996) // getenv: read once, not kept
+    if (const char* envParams = std::getenv("SCP_TEST_PARAMS"))
+    {
+        std::vector<std::pair<clap_id, double>> changes;
+        std::string list = envParams;
+        for (size_t start = 0; start < list.size();)
+        {
+            size_t end = list.find(';', start);
+            if (end == std::string::npos) end = list.size();
+            const std::string item = list.substr(start, end - start);
+            const size_t eq = item.find('=');
+            if (eq != std::string::npos) changes.push_back({clap_id(std::atoi(item.c_str())), std::atof(item.c_str() + eq + 1)});
+            start = end + 1;
+        }
+        renderNote(changes, 0.1);
+    }
+
     plugin->stop_processing(plugin);
     plugin->deactivate(plugin);
 

@@ -1,62 +1,101 @@
-# SampleCloud Player
+<h1 align="center">SampleCloud Player</h1>
 
-An open-source sampler plugin (CLAP and VST3; AU planned) that plays SFZ instruments from disk or
-straight from the [sample.cloud](https://sample.cloud) catalog of free and Creative Commons
-instruments.
+<p align="center">
+  <b>A free, open-source sampler that plays over a thousand instruments straight from the cloud.</b><br>
+  CLAP and VST3 (and AU on macOS) for Windows, macOS and Linux.
+</p>
 
-The engine is [sfizz](https://github.com/sfztools/sfizz) (BSD 2-Clause), maintained here as a
-[fork](https://github.com/agorka2000-droid/sfizz/tree/samplecloud) since upstream was archived.
-The plugin is native CLAP, wrapped to VST3 with
-[clap-wrapper](https://github.com/free-audio/clap-wrapper); the UI is
-[Dear ImGui](https://github.com/ocornut/imgui).
+<p align="center">
+  <a href="https://sample.cloud/player"><b>Download</b></a> ·
+  <a href="https://sample.cloud/instruments">Instruments</a> ·
+  <a href="https://sample.cloud/docs/">API docs</a> ·
+  <a href="https://github.com/agorka2000-droid/samplecloud-player/releases">Releases</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/agorka2000-droid/samplecloud-player/actions/workflows/build.yml"><img src="https://github.com/agorka2000-droid/samplecloud-player/actions/workflows/build.yml/badge.svg" alt="build"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/formats-CLAP%20%7C%20VST3%20%7C%20AU-informational.svg" alt="CLAP, VST3, AU">
+</p>
+
+<p align="center"><img src="docs/images/player.png" width="900" alt="SampleCloud Player playing the Glass instrument: the instrument display with its cover, credits and license, a velocity curve, an amp envelope, a filter, chorus, delay and reverb, and an on-screen keyboard"></p>
+
+## The idea
+
+Sampled instruments are the most widely used sound source in music, and also the most awkward one.
+A good piano or drum kit is a folder of hundreds of WAV files and a mapping file. You find it on
+some site, download and unpack it, put it somewhere, point a sampler at it, and only then hear
+whether it fits your track. Then you do it again on your laptop, and again in a year when the
+drive is gone. Most of the time goes into the steps between the sound and the music.
+
+[sample.cloud](https://sample.cloud) takes those steps away, for two kinds of people:
+
+- **Musicians** get a large library of free and Creative Commons instruments that plays at once:
+  search, click Load, play. No archives, no folders, no installers. The same library works in the
+  browser ([keyboard](https://sample.cloud/keyboard), [pads](https://sample.cloud/pads)), in this
+  plugin in any DAW, and on every computer you sign in on. Every sound carries its author and
+  license, so you always know what you may do with it.
+- **Developers of audio software** get the library as a service: a public
+  [API](https://sample.cloud/docs/) for search, metadata and downloads, the
+  [samplecloud-cpp](https://github.com/agorka2000-droid/samplecloud-cpp) client library for
+  desktop apps and plugins, and this player as a complete, MIT-licensed example of a sampler built
+  on top of them. Any sampler, groovebox or DAW can offer thousands of instruments without
+  shipping or hosting a single sample.
+
+SampleCloud Player is the first client: a real instrument you can use today, and the reference
+for everyone who wants to connect their own.
+
+## Features
+
+- **The catalog inside the plugin.** Browse by category, character and genre, or search; Load
+  fetches the instrument with hash checks, keeps it in a local library shared with the
+  [command-line client](https://sample.cloud/docs/), and plays it. Your sample.cloud library follows
+  you to every machine; a project opened where the files are missing offers to download them.
+- **Any SFZ from disk** too: open a file, drop it on the window, or step through a folder with the
+  arrows.
+- **Credits on screen.** The display shows the cover, author, pack and license with links, and
+  what was loaded: regions, samples, key range, velocity layers, round robins.
+- **Playing:** poly or mono (letting go of a key brings back the one still held), and a velocity
+  curve with a live view of each note you play: soft lifts gentle playing on pads and light
+  keyboards, hard asks for a firmer touch.
+- **Sound shaping** after the sampler: amp envelope (the instrument's own, or your ADSR), low, high
+  or band pass filter, chorus, delay and reverb. Every control is an automatable host parameter.
+- **A keyboard that explains the instrument:** which keys have samples of their own, which are
+  retuned neighbours, keyswitches, and per-key tooltips.
+- **Ten looks**, from a clean dark theme to 70s, 80s and 90s hardware-inspired panels and
+  skeuomorphic ones with wood cheeks and glass screens.
+- Built on [sfizz](https://github.com/sfztools/sfizz) (maintained here as a
+  [fork](https://github.com/agorka2000-droid/sfizz/tree/samplecloud) since upstream was archived),
+  native CLAP wrapped to VST3 and AU with [clap-wrapper](https://github.com/free-audio/clap-wrapper),
+  UI in [Dear ImGui](https://github.com/ocornut/imgui).
+
+<p align="center"><img src="docs/images/browse.png" width="900" alt="The Browse page: categories with counts, character and genre filters, and the catalog with pack, license and download size of every program"></p>
+
+<p align="center"><img src="docs/images/themes.png" width="900" alt="Six of the ten themes: Daylight, Walnut, Ivory Poly, Membrane, Silver Rack and Phosphor"></p>
+
+## Download and install
+
+Get the newest build for your system at **[sample.cloud/player](https://sample.cloud/player)** or
+from [GitHub Releases](https://github.com/agorka2000-droid/samplecloud-player/releases). Each zip
+holds the plugins and an `INSTALL.txt`:
+
+| | Plugins | Copy to |
+|---|---|---|
+| Windows 10/11, 64-bit | CLAP, VST3 | `C:\Program Files\Common Files\CLAP` and `...\VST3` |
+| macOS 10.15+, Apple Silicon and Intel | CLAP, VST3, AU | `~/Library/Audio/Plug-Ins/CLAP`, `.../VST3`, `.../Components` |
+| Linux x86_64 (beta) | CLAP, VST3 | `~/.clap` and `~/.vst3` |
+
+The builds are not code-signed yet. On macOS clear the quarantine flag once after copying
+(`xattr -dr com.apple.quarantine <plugin>`, the exact command is in `INSTALL.txt`). Searching the
+catalog needs no account; signing in (a code confirmed in the browser) adds My library.
 
 ## Status
 
-| | |
-|---|---|
-| Windows | CLAP + VST3 with editor |
-| macOS | CLAP, VST3 and AUv2 with editor (built in CI; not yet tried in a DAW) |
-| Linux | CLAP + VST3 with editor (X11 + OpenGL; tested in CI under Xvfb, not yet in a DAW) |
-
-What works (milestone 1): open a local `.sfz` (button or drag and drop), see what was loaded and
-which opcodes are not supported, automatable Volume, CLAP notes or raw MIDI (notes, CC, pitch
-bend, aftertouch, program change), the instrument path saved with the project. Loading runs in
-the background; offline bounces wait for it, so renders never start silent.
-
-sample.cloud (milestone 2): the sample.cloud tab searches the catalog without an
-account; signing in uses the device flow (a code confirmed in the browser), and the session is kept
-in the OS credential store for every instance. Load gets the program into your sample.cloud
-library, downloads it with hash checks into the local library folder shared with the sample.cloud
-command-line client, and plays it; packs open with a choice of their programs. My library lists
-what you have. The project remembers the asset id, so on a machine without the files the editor
-offers to download them again. The catalog has the web keyboard's filters: the instrument
-category tree with counts, character and genre. The cloud code is the separate
-[samplecloud-cpp](https://github.com/agorka2000-droid/samplecloud-cpp) library. Previews are
-next, see [docs/ROADMAP.md](docs/ROADMAP.md).
-
-The instrument page is one panel. On top, a display names the loaded program and credits it:
-author, pack and license, with links to them when sample.cloud has them (kept on disk for offline
-use), and its numbers: regions, sample files with their size on disk and formats, key range,
-velocity layers, round robins. Its arrows step through the .sfz files on disk, and a click on the
-name lists them.
-
-Sound (every control a host parameter): poly or mono (one note at a time; letting go of it brings
-back the key still held) and a velocity curve, soft to lift gentle playing or hard to need a firmer
-touch; an amp envelope (the instrument's own, or your ADSR for every key and layer); a low, high or
-band pass filter; chorus, delay and reverb. Each of these sections has a lamp that turns it on and
-off. Under the panel, an on-screen keyboard with a strip over it that
-shows which keys sound, which have a sample of their own and which play a neighbour's sample
-retuned, and keyswitches; it plays with the mouse, and its tooltips tell about each key (velocity
-layers, round robins, samples). The header holds the output: pan, a volume fader and a stereo peak
-meter. Like the [sample.cloud keyboard](https://sample.cloud/keyboard), the effects come after the
-synth. The interface is set in IBM Plex Sans Condensed (SIL Open Font License), built in.
-
-Browse: the sample.cloud catalog with its categories and filters (with the download size of each
-program), your sample.cloud library, and the .sfz files on this computer. The gear opens the
-settings page, shared by every instance and project: the theme (ten: seven flat ones, among them looks
-after a 70s analog monosynth, an 80s polysynth, an 80s digital synth with an LCD and a 90s rack
-module, and three skeuomorphic ones with wood or metal cheeks, 3D knobs, glass screens and
-LED meters), the downloads folder, and the folders searched for instruments.
+Version 0.1. Windows is the main development platform and is tried in hosts as it changes. The macOS build (CLAP, VST3, AUv2 with editor) and the
+Linux build (X11 + OpenGL editor) pass CI, including an editor test under Xvfb on Linux, but have
+had little time in real DAWs yet: reports are welcome in
+[issues](https://github.com/agorka2000-droid/samplecloud-player/issues). Previews in the catalog
+are next, see [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Build
 
