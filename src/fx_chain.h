@@ -5,6 +5,7 @@
 // Prepare() allocates (main thread, plugin inactive); Process() is real-time safe. Every setting
 // is smoothed, so knobs and automation never click.
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
