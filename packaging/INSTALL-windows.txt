@@ -1,0 +1,15 @@
+SampleCloud Player for Windows (64-bit)
+=======================================
+
+1. Copy "SampleCloud Player.clap" to
+       C:\Program Files\Common Files\CLAP\
+   and the "SampleCloud Player.vst3" folder to
+       C:\Program Files\Common Files\VST3\
+   (create the folders if they are missing).
+2. Rescan plugins in your DAW. The plugin is an instrument: "SampleCloud Player" by sample.cloud.
+
+The build is not code-signed yet. If Windows SmartScreen warns about the zip, choose
+"More info" > "Run anyway" or unblock the zip in its file properties before extracting.
+
+Source, issues and updates: https://github.com/agorka2000-droid/samplecloud-player
+Instruments: https://sample.cloud

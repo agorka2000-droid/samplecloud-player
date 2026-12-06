@@ -5,12 +5,17 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A tag v<version> also publishes a GitHub release with one zip per platform (CLAP + VST3, and AU
+# on macOS), the files sample.cloud/player offers for download.
+
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        # Linux on the oldest supported runner: the plugin then loads on distributions with
+        # glibc 2.35 or newer, not only on the newest
+        os: [windows-latest, macos-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -22,7 +27,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libx11-dev libgl-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libcurl4-openssl-dev xvfb xauth libgl1-mesa-dri
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        shell: bash
+        run: |
+          extra=()
+          # one macOS build for Apple Silicon and Intel
+          if [ "$RUNNER_OS" = macOS ]; then extra+=("-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"); fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "${extra[@]}"
 
       - name: Build
         shell: bash
@@ -59,6 +69,32 @@ jobs:
           name: SampleCloudPlayer-${{ runner.os }}
           path: build/plugins
 
+      - name: Package (zip with the plugins, install notes and licenses)
+        shell: bash
+        run: |
+          ver=$(grep -oE 'project\(SampleCloudPlayer VERSION [0-9.]+' CMakeLists.txt | awk '{print $3}')
+          case "$RUNNER_OS" in Windows) os=windows ;; macOS) os=macos ;; *) os=linux ;; esac
+          name="SampleCloud-Player-$ver-$os"
+          mkdir -p "dist/$name"
+          # the bundles themselves, not the binaries inside them
+          find build/plugins \( -name '*.clap' -o -name '*.vst3' -o -name '*.component' \) -prune -exec cp -R {} "dist/$name/" \;
+          cp LICENSE THIRD_PARTY_NOTICES.md "dist/$name/"
+          cp "packaging/INSTALL-$os.txt" "dist/$name/INSTALL.txt"
+          ls -la "dist/$name"
+          cd dist
+          case "$os" in
+            macos) ditto -c -k --keepParent "$name" "$name.zip" ;;
+            linux) zip -qry "$name.zip" "$name" ;;
+            *) cmake -E tar cf "$name.zip" --format=zip "$name" ;;
+          esac
+          ls -l "$name.zip"
+
+      - name: Upload the zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: SampleCloudPlayer-zip-${{ runner.os }}
+          path: dist/*.zip
+
       - name: Upload editor screenshots (Linux)
         if: runner.os == 'Linux' && always()
         uses: actions/upload-artifact@v4
@@ -66,3 +102,21 @@ jobs:
           name: editor-screenshots-Linux
           path: build/gui-*.bmp
           if-no-files-found: ignore
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: SampleCloudPlayer-zip-*
+          merge-multiple: true
+          path: dist
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
+          generate_release_notes: true

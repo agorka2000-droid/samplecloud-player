@@ -1,0 +1,14 @@
+SampleCloud Player for Linux (x86_64), beta
+===========================================
+
+1. Copy the plugins to your user plug-in folders:
+       SampleCloud Player.clap  -> ~/.clap/
+       SampleCloud Player.vst3  -> ~/.vst3/
+2. Rescan plugins in your DAW (Bitwig, Reaper, Ardour and others). The plugin is an instrument:
+   "SampleCloud Player" by sample.cloud.
+
+The editor needs X11 (it runs under XWayland too) and OpenGL 3.2. It needs libcurl 4 and libX11,
+present on most desktops. This is the first Linux build: tell us how it works in your DAW at
+https://github.com/agorka2000-droid/samplecloud-player/issues
+
+Instruments: https://sample.cloud

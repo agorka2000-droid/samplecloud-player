@@ -1,0 +1,16 @@
+SampleCloud Player for macOS (Apple Silicon and Intel, macOS 10.15 or later)
+===========================================================================
+
+1. Copy the plugins to your user plug-in folders:
+       SampleCloud Player.clap       -> ~/Library/Audio/Plug-Ins/CLAP/
+       SampleCloud Player.vst3       -> ~/Library/Audio/Plug-Ins/VST3/
+       SampleCloud Player.component  -> ~/Library/Audio/Plug-Ins/Components/   (Logic, GarageBand)
+2. The build is not signed or notarized yet, so macOS quarantines it. Clear the flag once in
+   Terminal:
+       xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/CLAP/"SampleCloud Player.clap" \
+           ~/Library/Audio/Plug-Ins/VST3/"SampleCloud Player.vst3" \
+           ~/Library/Audio/Plug-Ins/Components/"SampleCloud Player.component"
+3. Rescan plugins in your DAW. The plugin is an instrument: "SampleCloud Player" by sample.cloud.
+
+Source, issues and updates: https://github.com/agorka2000-droid/samplecloud-player
+Instruments: https://sample.cloud
