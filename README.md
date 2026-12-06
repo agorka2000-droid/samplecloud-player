@@ -89,7 +89,8 @@ holds the plugins and an `INSTALL.txt`:
 
 The builds are not code-signed yet. On macOS clear the quarantine flag once after copying
 (`xattr -dr com.apple.quarantine <plugin>`, the exact command is in `INSTALL.txt`). Searching the
-catalog needs no account; signing in (a code confirmed in the browser) adds My library.
+catalog needs no account; downloading needs a free sample.cloud account (sign in once with a code
+confirmed in the browser), which also gives you My library on every machine.
 
 ## Status
 
