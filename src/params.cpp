@@ -244,6 +244,47 @@ float DbOfPos(float pos)
     return kTaper[kTaperN - 1].db;
 }
 
+float ParamPos(clap_id id, double value)
+{
+    const ParamSpec& p = Param(id);
+    if (p.unit == Unit::Decibels) return PosOfDb(float(value));
+    return float(std::clamp((value - p.min) / (p.max - p.min), 0.0, 1.0));
+}
+
+double ParamAtPos(clap_id id, float pos)
+{
+    const ParamSpec& p = Param(id);
+    pos = std::clamp(pos, 0.0f, 1.0f);
+    if (p.unit == Unit::Decibels) return DbOfPos(pos);
+    return p.min + double(pos) * (p.max - p.min);
+}
+
+const char* CcModeKey(CcMode mode)
+{
+    switch (mode)
+    {
+    case CcMode::Relative: return "relative";
+    case CcMode::Relative64: return "relative64";
+    default: return "absolute";
+    }
+}
+
+CcMode CcModeFromKey(const std::string& key)
+{
+    if (key == "relative") return CcMode::Relative;
+    if (key == "relative64") return CcMode::Relative64;
+    return CcMode::Absolute;
+}
+
+int CcSteps(CcMode mode, int v)
+{
+    v = std::clamp(v, 0, 127);
+    if (mode == CcMode::Relative64) return v - 64;
+    if (v == 0 || v == 64) return 0;
+    if (v < 64) return v;
+    return v >= 96 ? v - 128 : -(v - 64); // two's complement (127 = -1), or a sign bit (65 = -1)
+}
+
 double ParamFromCc(clap_id id, int ccValue)
 {
     const ParamSpec& p = Param(id);

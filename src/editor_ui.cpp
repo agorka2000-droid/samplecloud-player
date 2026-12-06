@@ -1131,13 +1131,35 @@ void EditorUi::DrawParamMenu()
         if (ImGui::MenuItem("Cancel MIDI learn", "Esc")) m_plugin.CancelMidiLearn();
     }
     else if (ImGui::MenuItem("MIDI learn", ccText.c_str()))
-        m_plugin.StartMidiLearn(id);
+        m_plugin.StartMidiLearn(id, CcModeFromKey(GetSettings().midiCcMode));
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
         ImGui::SetTooltip("Then move a knob, fader or pedal on your MIDI controller:\nit will move this control, and be saved with the project.");
     if (cc >= 0 && ImGui::MenuItem(("Forget " + ccText).c_str())) m_plugin.ForgetCc(id);
     bool anyCc = false;
     for (clap_id i = 0; i < kParamCount && !anyCc; ++i) anyCc = m_plugin.CcOfParam(i) >= 0;
     if (anyCc && ImGui::MenuItem("Forget all MIDI learn")) m_plugin.ForgetAllCc();
+
+    // How the controller sends its moves: MIDI does not tell, so the user says. The choice applies
+    // to this control's controller and is what the next MIDI learn expects, in every project.
+    ImGui::Separator();
+    ImGui::TextDisabled(cc >= 0 ? "%s sends" : "The controller sends", ccText.c_str());
+    const CcMode current = cc >= 0 ? m_plugin.CcModeOf(id) : CcModeFromKey(GetSettings().midiCcMode);
+    static const char* const kModeNames[kCcModeCount] = {"Absolute: knob, fader, pedal", "Relative: 1 = +1, 127 = -1", "Relative: 65 = +1, 63 = -1"};
+    static const char* const kModeTips[kCcModeCount] = {
+        "The controller sends its position, 0 to 127.",
+        "An endless encoder that sends steps: 1, 2, 3 up and 127, 126, 125 down\n(two's complement; Ableton Push in User mode, many others).",
+        "An endless encoder that sends steps around 64: 65, 66 up and 63, 62 down\n(binary offset)."};
+    for (int m = 0; m < kCcModeCount; ++m)
+    {
+        if (ImGui::MenuItem(kModeNames[m], nullptr, int(current) == m))
+        {
+            if (cc >= 0) m_plugin.SetCcMode(id, CcMode(m));
+            Settings st = GetSettings();
+            st.midiCcMode = CcModeKey(CcMode(m));
+            m_settingsError = SetSettings(st) ? std::string() : "Could not save the settings to " + SettingsFilePath();
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", kModeTips[m]);
+    }
     ImGui::Separator();
     if (ImGui::MenuItem("Reset to default", FormatParam(id, p.def).c_str(), false, m_plugin.ParamValue(id) != p.def)) m_plugin.ChangeParamFromUi(id, p.def);
     ImGui::EndPopup();

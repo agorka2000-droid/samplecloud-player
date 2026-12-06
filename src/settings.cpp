@@ -38,6 +38,7 @@ std::string SerializeSettings(const Settings& s)
     if (!s.libraryRoot.empty()) out += "library=" + s.libraryRoot + "\n";
     for (const auto& f : s.sampleFolders) out += "folder=" + f + "\n";
     if (!s.theme.empty()) out += "theme=" + s.theme + "\n";
+    if (!s.midiCcMode.empty()) out += "midi_cc_mode=" + s.midiCcMode + "\n";
     return out;
 }
 
@@ -60,6 +61,8 @@ Settings ParseSettings(const std::string& text)
             s.sampleFolders.push_back(value);
         else if (key == "theme")
             s.theme = value;
+        else if (key == "midi_cc_mode")
+            s.midiCcMode = value;
     }
     return s;
 }

@@ -51,7 +51,7 @@ public:
     /// MIDI learn: the next controller moved (any but the channel mode ones, 120..127) takes over the
     /// parameter. A controller moves one parameter and a parameter follows one controller; a mapped
     /// controller no longer reaches the instrument. The mapping is saved with the project.
-    void StartMidiLearn(clap_id id);
+    void StartMidiLearn(clap_id id, CcMode mode);
     void CancelMidiLearn() { m_learnParam.store(-1, std::memory_order_release); }
     /// The parameter waiting for a controller, CLAP_INVALID_ID when not learning.
     clap_id MidiLearnParam() const;
@@ -59,6 +59,9 @@ public:
     int CcOfParam(clap_id id) const;
     void ForgetCc(clap_id id);
     void ForgetAllCc();
+    /// How the controller of a parameter sends its moves.
+    CcMode CcModeOf(clap_id id) const;
+    void SetCcMode(clap_id id, CcMode mode);
 
     /// The on-screen keyboard. velocity 0..1; the notes reach the synth with the next block.
     void PlayNoteFromUi(int key, float velocity);
@@ -100,6 +103,8 @@ private:
     void SetKeyDown(int key, bool down);
     /// A controller that moves a parameter (or is being learnt): true when it was taken.
     bool HandleMappedCc(int cc, int value);
+    /// A relative controller's steps on a parameter (audio thread).
+    void NudgeParam(int cc, clap_id id, int steps);
     /// Tells the host about the parameters controllers moved.
     void PushCcMoves(const clap_output_events* out);
     void ApplyEnvelope();
@@ -164,7 +169,10 @@ private:
     // main thread forgets and loads states).
     std::array<std::atomic<int>, 128> m_ccParam;
     std::atomic<int> m_learnParam{-1};
+    std::array<std::atomic<uint8_t>, 128> m_ccMode; ///< CcMode of each controller
+    std::atomic<uint8_t> m_learnMode{0};     ///< CcMode the controller being learnt gets
     std::atomic<bool> m_ccMapChanged{false}; ///< the audio thread learnt one: the state is dirty
+    std::array<int, 128> m_ccSteps{}; ///< audio thread: relative steps not yet a whole choice
     uint32_t m_ccMoved = 0;                  ///< audio thread: a bit per parameter a controller moved
     static_assert(kParamCount <= 32, "m_ccMoved has a bit per parameter");
 

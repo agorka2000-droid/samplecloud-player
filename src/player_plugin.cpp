@@ -220,6 +220,7 @@ PlayerPlugin::PlayerPlugin(const clap_host* host) : m_host(host)
     m_plugin.on_main_thread = PluginCallbacks::on_main_thread;
     for (uint32_t i = 0; i < kParamCount; ++i) m_params[i].store(Param(i).def, std::memory_order_relaxed);
     for (auto& p : m_ccParam) p.store(-1, std::memory_order_relaxed);
+    for (auto& m : m_ccMode) m.store(uint8_t(CcMode::Absolute), std::memory_order_relaxed);
 }
 
 PlayerPlugin::~PlayerPlugin()
@@ -632,20 +633,46 @@ bool PlayerPlugin::HandleMappedCc(int cc, int value)
     int learn = m_learnParam.load(std::memory_order_acquire);
     if (learn >= 0 && learn < int(kParamCount) && m_learnParam.compare_exchange_strong(learn, -1, std::memory_order_acq_rel))
     {
-        for (auto& p : m_ccParam)
+        for (size_t i = 0; i < m_ccParam.size(); ++i)
         {
             int was = learn; // the parameter leaves the controller it followed
-            p.compare_exchange_strong(was, -1, std::memory_order_relaxed);
+            m_ccParam[i].compare_exchange_strong(was, -1, std::memory_order_relaxed);
         }
+        m_ccSteps[size_t(cc)] = 0;
+        m_ccMode[size_t(cc)].store(m_learnMode.load(std::memory_order_relaxed), std::memory_order_relaxed);
         m_ccParam[size_t(cc)].store(learn, std::memory_order_release);
         m_ccMapChanged.store(true, std::memory_order_release);
         if (m_host && m_host->request_callback) m_host->request_callback(m_host);
     }
     const int id = m_ccParam[size_t(cc)].load(std::memory_order_acquire);
     if (id < 0 || id >= int(kParamCount)) return false;
-    m_params[size_t(id)].store(ClampParam(clap_id(id), ParamFromCc(clap_id(id), value)), std::memory_order_relaxed);
+    const CcMode mode = CcMode(m_ccMode[size_t(cc)].load(std::memory_order_relaxed));
+    if (mode == CcMode::Absolute)
+        m_params[size_t(id)].store(ClampParam(clap_id(id), ParamFromCc(clap_id(id), value)), std::memory_order_relaxed);
+    else
+        NudgeParam(cc, clap_id(id), CcSteps(mode, value));
     m_ccMoved |= 1u << id;
     return true;
+}
+
+void PlayerPlugin::NudgeParam(int cc, clap_id id, int steps)
+{
+    if (steps == 0) return;
+    const ParamSpec& p = Param(id);
+    double v = ParamValue(id);
+    if (p.unit == Unit::Choice)
+    {
+        // a few steps of the encoder per choice
+        constexpr int kStepsPerChoice = 6;
+        int& acc = m_ccSteps[size_t(cc)];
+        acc += steps;
+        const int choices = acc / kStepsPerChoice;
+        acc -= choices * kStepsPerChoice;
+        v = std::round(v) + choices;
+    }
+    else
+        v = ParamAtPos(id, ParamPos(id, v) + float(steps) / 200.0f); // as fine as dragging the knob
+    m_params[size_t(id)].store(ClampParam(id, v), std::memory_order_relaxed);
 }
 
 void PlayerPlugin::PushCcMoves(const clap_output_events* out)
@@ -670,9 +697,25 @@ void PlayerPlugin::PushCcMoves(const clap_output_events* out)
     m_ccMoved = 0;
 }
 
-void PlayerPlugin::StartMidiLearn(clap_id id)
+void PlayerPlugin::StartMidiLearn(clap_id id, CcMode mode)
 {
-    if (id < kParamCount) m_learnParam.store(int(id), std::memory_order_release);
+    if (id >= kParamCount) return;
+    m_learnMode.store(uint8_t(mode), std::memory_order_relaxed);
+    m_learnParam.store(int(id), std::memory_order_release);
+}
+
+CcMode PlayerPlugin::CcModeOf(clap_id id) const
+{
+    const int cc = CcOfParam(id);
+    return cc >= 0 ? CcMode(m_ccMode[size_t(cc)].load(std::memory_order_relaxed)) : CcMode::Absolute;
+}
+
+void PlayerPlugin::SetCcMode(clap_id id, CcMode mode)
+{
+    const int cc = CcOfParam(id);
+    if (cc < 0 || CcModeOf(id) == mode) return;
+    m_ccMode[size_t(cc)].store(uint8_t(mode), std::memory_order_relaxed);
+    MarkDirty();
 }
 
 clap_id PlayerPlugin::MidiLearnParam() const
@@ -860,7 +903,11 @@ bool PlayerPlugin::StateSave(const clap_ostream* stream)
     for (uint32_t i = 0; i < kParamCount; ++i) s.params.emplace_back(Param(i).key, ParamValue(i));
     for (size_t cc = 0; cc < m_ccParam.size(); ++cc)
         if (const int id = m_ccParam[cc].load(std::memory_order_acquire); id >= 0 && id < int(kParamCount))
-            s.midiCc.emplace_back(int(cc), Param(clap_id(id)).key);
+        {
+            const CcMode mode = CcMode(m_ccMode[cc].load(std::memory_order_relaxed));
+            s.midiCc.emplace_back(int(cc), mode == CcMode::Absolute ? std::string(Param(clap_id(id)).key)
+                                                                    : std::string(Param(clap_id(id)).key) + " " + CcModeKey(mode));
+        }
     const std::string text = SerializeState(s);
     size_t done = 0;
     while (done < text.size())
@@ -892,9 +939,17 @@ bool PlayerPlugin::StateLoad(const clap_istream* stream)
         if (const ParamSpec* p = FindParam(key)) m_params[p->id].store(ClampParam(p->id, value), std::memory_order_relaxed);
     // the project's MIDI learn replaces this instance's
     for (auto& p : m_ccParam) p.store(-1, std::memory_order_relaxed);
-    for (const auto& [cc, key] : s.midiCc)
-        if (const ParamSpec* p = FindParam(key); p && cc >= 0 && cc < 120 && CcOfParam(p->id) < 0)
-            m_ccParam[size_t(cc)].store(int(p->id), std::memory_order_release);
+    for (const auto& [cc, value] : s.midiCc)
+    {
+        // "filter_cutoff" or "filter_cutoff relative": the parameter, then how the controller sends
+        const size_t space = value.find(' ');
+        const ParamSpec* p = FindParam(value.substr(0, space));
+        if (!p || cc < 0 || cc >= 120 || CcOfParam(p->id) >= 0) continue;
+        m_ccMode[size_t(cc)].store(uint8_t(space == std::string::npos ? CcMode::Absolute : CcModeFromKey(value.substr(space + 1))),
+                                   std::memory_order_relaxed);
+        m_ccSteps[size_t(cc)] = 0;
+        m_ccParam[size_t(cc)].store(int(p->id), std::memory_order_release);
+    }
     m_assetId = s.assetId;
     if (s.sfzPath != m_engine.RequestedPath()) m_engine.RequestLoad(s.sfzPath);
     if (m_hostParams) m_hostParams->rescan(m_host, CLAP_PARAM_RESCAN_VALUES);

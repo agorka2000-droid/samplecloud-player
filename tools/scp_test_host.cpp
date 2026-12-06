@@ -868,7 +868,8 @@ int main(int argcRaw, char** argvRaw)
     {
         MemStream learnt;
         Check(state->save(plugin, &learnt.out), "state.save before MIDI learn");
-        learnt.data += "midi_cc_20=reverb_mix\nmidi_cc_21=pan\nmidi_cc_123=volume\n";
+        learnt.data += "midi_cc_20=reverb_mix\nmidi_cc_21=pan\nmidi_cc_123=volume\n"
+                       "midi_cc_73=filter_resonance relative\nmidi_cc_74=delay_mix relative64\nmidi_cc_75=play_mode relative\n";
         Check(state->load(plugin, &learnt.in), "state.load with MIDI learn");
         auto sendCc = [&](std::initializer_list<std::array<uint8_t, 2>> ccs) {
             events.Clear();
@@ -908,11 +909,35 @@ int main(int argcRaw, char** argvRaw)
         double volumeAfter = 0;
         params->get_value(plugin, kParamVolume, &volumeAfter);
         Check(volume == volumeAfter, "channel mode messages (all notes off) cannot be learnt");
+        // Endless encoders send steps: 1 up and 127 down (two's complement, Ableton Push in User
+        // mode), or around 64. A step is 1/200 of the travel, like a pixel of a knob drag.
+        double res0 = 0, res1 = 0, res2 = 0, delay0 = 0, delay1 = 0, mode = 0;
+        params->get_value(plugin, kParamResonance, &res0);
+        sendCc({{73, 1}, {73, 1}, {73, 1}, {73, 1}, {73, 1}, {73, 1}, {73, 1}, {73, 1}, {73, 1}, {73, 1}});
+        params->get_value(plugin, kParamResonance, &res1);
+        sendCc({{73, 127}, {73, 127}, {73, 126}});
+        params->get_value(plugin, kParamResonance, &res2);
+        params->get_value(plugin, kParamDelayMix, &delay0);
+        sendCc({{74, 66}, {74, 63}});
+        params->get_value(plugin, kParamDelayMix, &delay1);
+        std::printf("relative: resonance %.3f -> +10 steps %.3f -> -4 steps %.3f; delay mix %.3f -> +2 -1 steps %.3f\n", res0, res1, res2, delay0, delay1);
+        Check(std::fabs(res1 - (res0 + 0.05)) < 1e-6 && std::fabs(res2 - (res1 - 0.02)) < 1e-6, "a relative controller steps its parameter up and down");
+        Check(std::fabs(delay1 - (delay0 + 0.005)) < 1e-6, "a relative controller around 64 steps its parameter");
+        sendCc({{75, 1}, {75, 2}, {75, 2}});
+        params->get_value(plugin, kParamPlayMode, &mode);
+        Check(mode == 0.0, "a switch does not move on fewer steps than a choice takes");
+        sendCc({{75, 1}});
+        params->get_value(plugin, kParamPlayMode, &mode);
+        Check(mode == 1.0, "six steps of an encoder move a switch to the next choice");
+        sendCc({{75, 127}, {75, 127}, {75, 127}, {75, 127}, {75, 127}, {75, 127}});
+        params->get_value(plugin, kParamPlayMode, &mode);
+        Check(mode == 0.0, "and back");
         MemStream again;
         Check(state->save(plugin, &again.out), "state.save with MIDI learn");
         Check(again.data.find("\nmidi_cc_20=reverb_mix\n") != std::string::npos && again.data.find("\nmidi_cc_21=pan\n") != std::string::npos &&
-                  again.data.find("midi_cc_123") == std::string::npos,
-              "the project keeps what was learnt");
+                  again.data.find("midi_cc_123") == std::string::npos && again.data.find("\nmidi_cc_73=filter_resonance relative\n") != std::string::npos &&
+                  again.data.find("\nmidi_cc_74=delay_mix relative64\n") != std::string::npos,
+              "the project keeps what was learnt, and how each controller sends");
         renderNote({{kParamReverbMix, 0}, {kParamPan, 0}}, 0.1);
     }
 

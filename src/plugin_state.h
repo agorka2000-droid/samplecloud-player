@@ -7,6 +7,7 @@
 //   volume=-3.5              (parameters by their ParamSpec key: volume, pan, env_attack, ...)
 //   reverb_mix=0.180000
 //   midi_cc_74=filter_cutoff (MIDI learn: controller 74 moves the cutoff)
+//   midi_cc_71=reverb_mix relative (an endless encoder: relative or relative64, see CcMode)
 //
 // Unknown keys are ignored so newer versions can add fields.
 
@@ -23,7 +24,7 @@ struct PluginState
     std::string assetId; ///< sample.cloud asset id, empty for local files
     /// Every other key with a number: the parameters, by key.
     std::vector<std::pair<std::string, double>> params;
-    /// MIDI learn: controller number -> parameter key.
+    /// MIDI learn: controller number -> parameter key, then a space and the CcMode key if not absolute.
     std::vector<std::pair<int, std::string>> midiCc;
 };
 

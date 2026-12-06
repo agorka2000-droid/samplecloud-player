@@ -88,5 +88,23 @@ float DbOfPos(float pos);
 /// The value a MIDI controller (0..127) sets a parameter to: the whole range the way the editor's
 /// control moves through it; 64 is the middle of a two-sided one (pan, velocity curve).
 double ParamFromCc(clap_id id, int ccValue);
+/// The travel position 0..1 of a value the way the editor's control shows it (the fader's taper for
+/// the volume), and back.
+float ParamPos(clap_id id, double value);
+double ParamAtPos(clap_id id, float pos);
+
+/// How a learnt MIDI controller sends its moves. MIDI does not say: the user chooses.
+enum class CcMode : uint8_t
+{
+    Absolute,   ///< the position, 0..127 (knobs, faders, pedals)
+    Relative,   ///< endless encoders, steps: 1.. up, 127.. down (two's complement; 65.. down = signed bit)
+    Relative64, ///< endless encoders, 64 = no change: 65.. up, 63.. down
+};
+constexpr int kCcModeCount = 3;
+/// State and settings names: "absolute", "relative", "relative64".
+const char* CcModeKey(CcMode mode);
+CcMode CcModeFromKey(const std::string& key);
+/// The steps a relative controller value means (+ up, - down).
+int CcSteps(CcMode mode, int ccValue);
 
 } // namespace scp
