@@ -648,6 +648,7 @@ void EditorUi::Frame()
         ImGui::EndChild();
     }
     DrawAbout();
+    DrawParamMenu();
     ImGui::End();
 
     // Actions collected while the cloud state was locked.
@@ -961,9 +962,15 @@ void EditorUi::Knob(clap_id param, const char* label, float diameter, bool enabl
     if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) m_plugin.ChangeParamFromUi(param, Param(param).def);
     if (hovered && !active && ImGui::GetIO().MouseWheel != 0.0f)
         m_plugin.ChangeParamFromUi(param, FromPos(param, pos + ImGui::GetIO().MouseWheel * (ImGui::GetIO().KeyShift ? 0.005f : 0.03f)));
-    if (hovered && !active && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
-        ImGui::SetTooltip("%s: %s\nDrag up or down (Shift: finer), wheel, double-click: default", Param(param).name, FormatParam(param, value).c_str());
+    const bool learning = m_plugin.MidiLearnParam() == param;
+    const int cc = m_plugin.CcOfParam(param);
+    if (learning && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s: move a knob, fader or pedal on your MIDI controller\nRight-click to cancel", Param(param).name);
+    else if (hovered && !active && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+        ImGui::SetTooltip("%s: %s%s\nDrag up or down (Shift: finer), wheel, double-click: default\nRight-click: MIDI learn, reset", Param(param).name,
+                          FormatParam(param, value).c_str(), cc >= 0 ? ("\nMIDI CC " + std::to_string(cc)).c_str() : "");
     ImGui::EndDisabled();
+    ParamMenuOn(param, -1.0f); // -1: the dial's circle, drawn below
 
     const float alpha = enabled ? 1.0f : 0.4f;
     const bool hot = (hovered || active) && enabled;
@@ -999,12 +1006,15 @@ void EditorUi::Knob(clap_id param, const char* label, float diameter, bool enabl
         dl->PathStroke(lit && enabled ? Col(Th().accent) : Col(Th().textDim, 0.8f * alpha), ImDrawFlags_None, arcW);
     }
     skin::KnobDial(dl, c, rTrack - (Th().skeuo ? 3.5f : 2.5f) * m_scale, to, alpha, hot, m_scale);
-    const std::string text = FormatParam(param, value);
+    if (learning) // waiting for a controller: a pulsing ring round the dial
+        dl->AddCircle(c, r + 1.5f * m_scale, Col(Th().accent, 0.3f + 0.7f * LearnPulse()), 0, 2.0f * m_scale);
+    const std::string text = learning ? std::string("LEARN") : FormatParam(param, value);
     if (!mini)
     {
         ImGui::PushFont(m_fontSmall);
         const ImVec2 vsz = ImGui::CalcTextSize(text.c_str());
-        dl->AddText(ImVec2(origin.x + (cellW - vsz.x) * 0.5f, c.y + r + 3 * m_scale), Col(hot ? Th().text : Th().textDim, alpha), text.c_str());
+        dl->AddText(ImVec2(origin.x + (cellW - vsz.x) * 0.5f, c.y + r + 3 * m_scale),
+                    learning ? Col(Th().accent, 0.5f + 0.5f * LearnPulse()) : Col(hot ? Th().text : Th().textDim, alpha), text.c_str());
         ImGui::PopFont();
     }
     if (active)
@@ -1047,6 +1057,7 @@ void EditorUi::Switch(clap_id param, const char* const* labels, int count, float
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7 * m_scale, 3 * m_scale));
     const float y = start.y + (lineH - ImGui::GetFrameHeight()) * 0.5f;
     float x = start.x;
+    ImVec2 groupMin, groupMax; // the buttons' rect, for MIDI learn
     for (int i = 0; i < count; ++i)
     {
         ImGui::SetCursorPos(ImVec2(x, y));
@@ -1063,14 +1074,73 @@ void EditorUi::Switch(clap_id param, const char* const* labels, int count, float
         if (Button(Upper(labels[i]).c_str(), ImVec2(buttonWidth, 0)) && !on) m_plugin.ChangeParamFromUi(param, i + first);
         ImGui::PopStyleColor(on ? 3 : 1);
         if (tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", tooltip);
+        ParamMenuOn(param, -1.0f);
+        if (i == 0) groupMin = ImGui::GetItemRectMin();
+        groupMax = ImGui::GetItemRectMax();
         x += ImGui::GetItemRectSize().x + 2 * m_scale;
         ImGui::PopID();
     }
+    if (m_plugin.MidiLearnParam() == param) LearnRect(groupMin, groupMax, ImGui::GetStyle().FrameRounding);
     ImGui::SetCursorPos(ImVec2(start.x, start.y + lineH));
     ImGui::PopStyleVar();
     ImGui::PopFont();
     ImGui::Dummy(ImVec2(0, 0)); // ends the line with the usual spacing below
     ImGui::PopID();
+}
+
+float EditorUi::LearnPulse() const { return 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 7.0f); }
+
+void EditorUi::ParamMenuOn(clap_id param, float rounding)
+{
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+    {
+        m_menuParam = param;
+        m_openParamMenu = true;
+    }
+    if (rounding >= 0 && m_plugin.MidiLearnParam() == param) LearnRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), rounding);
+}
+
+void EditorUi::LearnRect(ImVec2 a, ImVec2 b, float rounding)
+{
+    const float out = 2 * m_scale;
+    ImGui::GetWindowDrawList()->AddRect(ImVec2(a.x - out, a.y - out), ImVec2(b.x + out, b.y + out), Col(Th().accent, 0.3f + 0.7f * LearnPulse()),
+                                        rounding + out, 0, 2.0f * m_scale);
+}
+
+void EditorUi::DrawParamMenu()
+{
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::GetIO().WantTextInput)
+    {
+        m_plugin.CancelMidiLearn(); // Esc gives up learning
+        ImGui::SetNavCursorVisible(false); // and is no reason to frame a whole section
+    }
+    if (m_openParamMenu)
+    {
+        m_openParamMenu = false;
+        ImGui::OpenPopup("##param");
+    }
+    if (m_menuParam >= kParamCount || !ImGui::BeginPopup("##param")) return;
+    const clap_id id = m_menuParam;
+    const ParamSpec& p = Param(id);
+    ImGui::TextDisabled("%s", p.name);
+    ImGui::Separator();
+    const int cc = m_plugin.CcOfParam(id);
+    const std::string ccText = cc >= 0 ? "CC " + std::to_string(cc) : std::string();
+    if (m_plugin.MidiLearnParam() == id)
+    {
+        if (ImGui::MenuItem("Cancel MIDI learn", "Esc")) m_plugin.CancelMidiLearn();
+    }
+    else if (ImGui::MenuItem("MIDI learn", ccText.c_str()))
+        m_plugin.StartMidiLearn(id);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+        ImGui::SetTooltip("Then move a knob, fader or pedal on your MIDI controller:\nit will move this control, and be saved with the project.");
+    if (cc >= 0 && ImGui::MenuItem(("Forget " + ccText).c_str())) m_plugin.ForgetCc(id);
+    bool anyCc = false;
+    for (clap_id i = 0; i < kParamCount && !anyCc; ++i) anyCc = m_plugin.CcOfParam(i) >= 0;
+    if (anyCc && ImGui::MenuItem("Forget all MIDI learn")) m_plugin.ForgetAllCc();
+    ImGui::Separator();
+    if (ImGui::MenuItem("Reset to default", FormatParam(id, p.def).c_str(), false, m_plugin.ParamValue(id) != p.def)) m_plugin.ChangeParamFromUi(id, p.def);
+    ImGui::EndPopup();
 }
 
 // ---- envelope, filter, effects ---------------------------------------------------------------------
@@ -1940,35 +2010,6 @@ void EditorUi::DrawInstrumentDisplay(const SfzEngine::Info& info, const std::str
 
 // ---- output: pan, volume fader, meter ------------------------------------------------------------
 
-namespace
-{
-// Fader taper shared by the fader and the meter: more travel near 0 dB, the bottom is silence.
-struct TaperPoint
-{
-    float db, pos;
-};
-constexpr TaperPoint kTaper[] = {{-60, 0.0f}, {-40, 0.12f}, {-24, 0.3f}, {-12, 0.5f}, {-6, 0.62f}, {0, 0.78f}, {6, 0.9f}, {12, 1.0f}};
-constexpr int kTaperN = int(sizeof(kTaper) / sizeof(kTaper[0]));
-
-float PosOfDb(float db)
-{
-    if (db <= kTaper[0].db) return 0.0f;
-    for (int i = 1; i < kTaperN; ++i)
-        if (db <= kTaper[i].db)
-            return kTaper[i - 1].pos + (kTaper[i].pos - kTaper[i - 1].pos) * (db - kTaper[i - 1].db) / (kTaper[i].db - kTaper[i - 1].db);
-    return 1.0f;
-}
-
-float DbOfPos(float pos)
-{
-    if (pos <= 0.0f) return kTaper[0].db;
-    for (int i = 1; i < kTaperN; ++i)
-        if (pos <= kTaper[i].pos)
-            return kTaper[i - 1].db + (kTaper[i].db - kTaper[i - 1].db) * (pos - kTaper[i - 1].pos) / (kTaper[i].pos - kTaper[i - 1].pos);
-    return kTaper[kTaperN - 1].db;
-}
-} // namespace
-
 void EditorUi::UpdateMeter()
 {
     // peak levels with a fall-off and a held peak; the lamp lights once anything went over 0 dBFS
@@ -2036,8 +2077,17 @@ void EditorUi::DrawMasterFader(ImVec2 p, float w, float h)
     if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) m_plugin.ChangeParamFromUi(kParamVolume, Param(kParamVolume).def);
     if (hovered && !active && io.MouseWheel != 0.0f)
         m_plugin.ChangeParamFromUi(kParamVolume, DbOfPos(std::clamp(pos + io.MouseWheel * (io.KeyShift ? 0.005f : 0.025f), 0.0f, 1.0f)));
-    if (hovered && !active)
-        ImGui::SetTooltip("Volume: %s\nDrag (Shift: finer), wheel, double-click: 0 dB", FormatParam(kParamVolume, value).c_str());
+    if (m_plugin.MidiLearnParam() == kParamVolume)
+    {
+        if (hovered) ImGui::SetTooltip("Volume: move a knob or fader on your MIDI controller\nRight-click to cancel");
+    }
+    else if (hovered && !active)
+    {
+        const int cc = m_plugin.CcOfParam(kParamVolume);
+        ImGui::SetTooltip("Volume: %s%s\nDrag (Shift: finer), wheel, double-click: 0 dB\nRight-click: MIDI learn, reset", FormatParam(kParamVolume, value).c_str(),
+                          cc >= 0 ? ("\nMIDI CC " + std::to_string(cc)).c_str() : "");
+    }
+    ParamMenuOn(kParamVolume, 3 * m_scale);
 
     // meter: green to -12 dB, amber to 0 dB, red above; a held peak
     ImGui::SetCursorScreenPos(ImVec2(p.x, top));

@@ -3,6 +3,7 @@
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <sstream>
 
 namespace scp
@@ -11,6 +12,7 @@ namespace scp
 namespace
 {
 const char* const kMagic = "SampleCloudPlayer";
+const char* const kMidiCc = "midi_cc_";
 constexpr int kVersion = 1;
 
 // Locale-independent double <-> text (hosts may set a locale with ',' as decimal separator).
@@ -54,6 +56,14 @@ std::string SerializeState(const PluginState& s)
         out += FormatDouble(value);
         out += '\n';
     }
+    for (const auto& [cc, key] : s.midiCc)
+    {
+        out += kMidiCc;
+        out += std::to_string(cc);
+        out += '=';
+        out += key;
+        out += '\n';
+    }
     return out;
 }
 
@@ -76,6 +86,11 @@ bool ParseState(const std::string& text, PluginState& out)
             s.sfzPath = value;
         else if (key == "asset")
             s.assetId = value;
+        else if (key.rfind(kMidiCc, 0) == 0)
+        {
+            const int cc = std::atoi(key.c_str() + std::strlen(kMidiCc));
+            if (cc >= 0 && cc < 120 && !value.empty()) s.midiCc.emplace_back(cc, value);
+        }
         else if (!value.empty())
             s.params.emplace_back(key, ParseDouble(value));
     }

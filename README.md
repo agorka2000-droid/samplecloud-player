@@ -60,6 +60,8 @@ for everyone who wants to connect their own.
   keyboards, hard asks for a firmer touch.
 - **Sound shaping** after the sampler: amp envelope (the instrument's own, or your ADSR), low, high
   or band pass filter, chorus, delay and reverb. Every control is an automatable host parameter.
+- **MIDI learn:** right-click any knob, fader or switch, choose MIDI learn and move a control on
+  your MIDI keyboard; the mapping is saved with the project. The same menu resets to the default.
 - **A keyboard that explains the instrument:** which keys have samples of their own, which are
   retuned neighbours, keyswitches, and per-key tooltips.
 - **Ten looks**, from a clean dark theme to 70s, 80s and 90s hardware-inspired panels and

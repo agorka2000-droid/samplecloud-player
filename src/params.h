@@ -82,4 +82,11 @@ double FromUnits(clap_id id, double units);
 std::string FormatParam(clap_id id, double value);
 bool ParseParam(clap_id id, const char* text, double& value);
 
+/// The volume fader's taper: travel position 0..1 <-> dB, more travel near 0 dB.
+float PosOfDb(float db);
+float DbOfPos(float pos);
+/// The value a MIDI controller (0..127) sets a parameter to: the whole range the way the editor's
+/// control moves through it; 64 is the middle of a two-sided one (pan, velocity curve).
+double ParamFromCc(clap_id id, int ccValue);
+
 } // namespace scp

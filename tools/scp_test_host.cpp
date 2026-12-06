@@ -17,6 +17,7 @@
 #include <clap/clap.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -862,6 +863,58 @@ int main(int argcRaw, char** argvRaw)
     Check(polyChord > one * 1.3 && monoChord < one * 1.15, "mono plays one note of a chord");
     Check(backRms > one * 0.3, "mono brings back the key still held");
     renderNote({{kParamPlayMode, 0}}, 0.1);
+
+    // MIDI learn, as a project saves it: CC 20 moves the reverb mix, CC 21 the pan (64 = centre).
+    {
+        MemStream learnt;
+        Check(state->save(plugin, &learnt.out), "state.save before MIDI learn");
+        learnt.data += "midi_cc_20=reverb_mix\nmidi_cc_21=pan\nmidi_cc_123=volume\n";
+        Check(state->load(plugin, &learnt.in), "state.load with MIDI learn");
+        auto sendCc = [&](std::initializer_list<std::array<uint8_t, 2>> ccs) {
+            events.Clear();
+            std::vector<clap_event_midi> ms;
+            for (const auto& cc : ccs)
+            {
+                clap_event_midi m{};
+                m.header = {sizeof(m), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, 0};
+                m.data[0] = 0xB0;
+                m.data[1] = cc[0];
+                m.data[2] = cc[1];
+                ms.push_back(m);
+            }
+            for (const auto& m : ms) events.Add(&m.header);
+            clap_process pr{};
+            pr.frames_count = kBlock;
+            pr.audio_outputs = &outBuf;
+            pr.audio_outputs_count = 1;
+            pr.in_events = &events.in;
+            pr.out_events = &kOutEvents;
+            const int before = g_outEvents;
+            plugin->process(plugin, &pr);
+            return g_outEvents - before;
+        };
+        const int told = sendCc({{20, 127}, {21, 64}});
+        double mix = 0, pan = 1, volume = 0;
+        params->get_value(plugin, kParamReverbMix, &mix);
+        params->get_value(plugin, kParamPan, &pan);
+        std::printf("MIDI learn: CC 20 = 127 -> reverb mix %.3f, CC 21 = 64 -> pan %.3f, %d events to the host\n", mix, pan, told);
+        Check(std::fabs(mix - 1.0) < 1e-9 && std::fabs(pan) < 1e-9, "learnt controllers move their parameters");
+        Check(told >= 2, "the host hears about parameters a controller moved");
+        sendCc({{21, 0}});
+        params->get_value(plugin, kParamPan, &pan);
+        Check(std::fabs(pan + 1.0) < 1e-9, "CC 0 turns a two-sided parameter fully down");
+        params->get_value(plugin, kParamVolume, &volume);
+        sendCc({{123, 127}});
+        double volumeAfter = 0;
+        params->get_value(plugin, kParamVolume, &volumeAfter);
+        Check(volume == volumeAfter, "channel mode messages (all notes off) cannot be learnt");
+        MemStream again;
+        Check(state->save(plugin, &again.out), "state.save with MIDI learn");
+        Check(again.data.find("\nmidi_cc_20=reverb_mix\n") != std::string::npos && again.data.find("\nmidi_cc_21=pan\n") != std::string::npos &&
+                  again.data.find("midi_cc_123") == std::string::npos,
+              "the project keeps what was learnt");
+        renderNote({{kParamReverbMix, 0}, {kParamPan, 0}}, 0.1);
+    }
 
     // SCP_TEST_PARAMS="8=0.6;12=0.4": parameters (CLAP ids, plain values) set before the editor
     // opens, for screenshots with the sections in use

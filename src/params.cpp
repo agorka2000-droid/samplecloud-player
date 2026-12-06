@@ -49,6 +49,14 @@ const std::array<ParamSpec, kParamCount>& Table()
     return t;
 }
 
+// fader taper: more travel near 0 dB, the bottom is silence
+struct TaperPoint
+{
+    float db, pos;
+};
+constexpr TaperPoint kTaper[] = {{-60, 0.0f}, {-40, 0.12f}, {-24, 0.3f}, {-12, 0.5f}, {-6, 0.62f}, {0, 0.78f}, {6, 0.9f}, {12, 1.0f}};
+constexpr int kTaperN = int(sizeof(kTaper) / sizeof(kTaper[0]));
+
 std::string Printf(const char* fmt, double v)
 {
     char buf[64];
@@ -216,6 +224,39 @@ bool ParseParam(clap_id id, const char* text, double& value)
     case Unit::Curve: value = ClampParam(id, std::fabs(n) > 1.0 ? n / 100.0 : n); return true;
     default: value = ClampParam(id, n); return true;
     }
+}
+
+float PosOfDb(float db)
+{
+    if (db <= kTaper[0].db) return 0.0f;
+    for (int i = 1; i < kTaperN; ++i)
+        if (db <= kTaper[i].db)
+            return kTaper[i - 1].pos + (kTaper[i].pos - kTaper[i - 1].pos) * (db - kTaper[i - 1].db) / (kTaper[i].db - kTaper[i - 1].db);
+    return 1.0f;
+}
+
+float DbOfPos(float pos)
+{
+    if (pos <= 0.0f) return kTaper[0].db;
+    for (int i = 1; i < kTaperN; ++i)
+        if (pos <= kTaper[i].pos)
+            return kTaper[i - 1].db + (kTaper[i].db - kTaper[i - 1].db) * (pos - kTaper[i - 1].pos) / (kTaper[i].pos - kTaper[i - 1].pos);
+    return kTaper[kTaperN - 1].db;
+}
+
+double ParamFromCc(clap_id id, int ccValue)
+{
+    const ParamSpec& p = Param(id);
+    const double n = std::clamp(ccValue, 0, 127) / 127.0;
+    switch (p.unit)
+    {
+    case Unit::Decibels: return DbOfPos(float(n));
+    case Unit::Choice: return std::round(p.min + n * (p.max - p.min));
+    default: break;
+    }
+    if (p.min < 0 && p.max > 0) // two-sided: 64 is the middle
+        return ccValue <= 64 ? p.min * (1.0 - ccValue / 64.0) : p.max * (ccValue - 64) / 63.0;
+    return p.min + n * (p.max - p.min);
 }
 
 } // namespace scp

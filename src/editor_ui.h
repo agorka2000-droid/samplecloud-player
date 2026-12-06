@@ -115,6 +115,15 @@ private:
     /// Buttons side by side for a choice parameter; labels[i] sets the value first + i.
     void Switch(clap_id param, const char* const* labels, int count, float buttonWidth = 0, const char* tooltip = nullptr, int first = 0);
     float SwitchWidth(const char* const* labels, int count, float buttonWidth);
+    /// Call after a parameter's control: a right click on it opens the parameter menu (MIDI learn,
+    /// reset to default), and while the parameter waits for a controller its rect pulses.
+    void ParamMenuOn(clap_id param, float rounding = 0);
+    /// The parameter menu, drawn once a frame in the main window.
+    void DrawParamMenu();
+    /// 0..1, pulsing: a control waiting for MIDI learn.
+    float LearnPulse() const;
+    /// A pulsing outline round a control waiting for MIDI learn (screen space).
+    void LearnRect(ImVec2 a, ImVec2 b, float rounding);
     /// Letter spacing of the legends in capitals.
     float Tracking() const;
     void StartSearch(bool more = false);
@@ -139,6 +148,8 @@ private:
     bool m_textureDirty = false;
     float m_logoDensity = 1.0f; ///< its pixels per layout unit
     clap_id m_dragParam = CLAP_INVALID_ID; ///< knob or slider being dragged
+    clap_id m_menuParam = CLAP_INVALID_ID; ///< the parameter menu's parameter
+    bool m_openParamMenu = false;
     bool m_openAbout = false;
     FolderPick m_folderPick = FolderPick::None;
     std::string m_openFolder; ///< shown in the file manager after the frame
