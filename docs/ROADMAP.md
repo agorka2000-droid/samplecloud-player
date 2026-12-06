@@ -64,7 +64,10 @@ Next: tempo-synced delay, a limiter, velocity curve, the active keyswitch on the
 ## Later
 
 - macOS editor (NSView + Metal): written, built in CI, to try in DAWs (Retina, input methods,
-  file drop); signed, notarized builds; Linux editor (X11 + OpenGL).
+  file drop); signed, notarized builds.
+- Linux editor (X11 child + OpenGL/GLX): written, tested in CI under Xvfb; to try in DAWs (Bitwig,
+  Reaper, Ardour; VST3 through the host's run loop), HiDPI without a host scale, input methods,
+  file drop from file managers, an xdg-desktop-portal file dialog.
 - Standalone app via clap-wrapper; its URL-scheme support could open sample.cloud links.
 - Installers that carry the third-party license texts.
 - Polyphony, oversampling and sample-quality settings, Dear ImGui 1.92+.

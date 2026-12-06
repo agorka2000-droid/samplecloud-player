@@ -152,6 +152,16 @@ struct PluginCallbacks
     static void gui_suggest_title(const clap_plugin*, const char*) {}
     static bool gui_show(const clap_plugin* p) { return PlayerPlugin::From(p)->GuiShow(); }
     static bool gui_hide(const clap_plugin* p) { return PlayerPlugin::From(p)->GuiHide(); }
+
+    // timer-support, posix-fd-support: the host's run loop drives the X11 editor
+    static void timer_on_timer(const clap_plugin* p, clap_id timerId)
+    {
+        if (auto& editor = PlayerPlugin::From(p)->m_editor) editor->OnTimer(timerId);
+    }
+    static void posix_fd_on_fd(const clap_plugin* p, int fd, clap_posix_fd_flags_t flags)
+    {
+        if (auto& editor = PlayerPlugin::From(p)->m_editor) editor->OnPosixFd(fd, flags);
+    }
 };
 
 namespace
@@ -178,6 +188,8 @@ const clap_plugin_gui kGui = {PluginCallbacks::gui_is_api_supported,
                               PluginCallbacks::gui_suggest_title,
                               PluginCallbacks::gui_show,
                               PluginCallbacks::gui_hide};
+const clap_plugin_timer_support kTimerSupport = {PluginCallbacks::timer_on_timer};
+const clap_plugin_posix_fd_support kPosixFdSupport = {PluginCallbacks::posix_fd_on_fd};
 } // namespace
 
 // =====================================================================================
@@ -264,6 +276,10 @@ const void* PlayerPlugin::GetExtension(const char* id)
     if (!std::strcmp(id, CLAP_EXT_STATE)) return &kState;
     if (!std::strcmp(id, CLAP_EXT_RENDER)) return &kRender;
     if (!std::strcmp(id, CLAP_EXT_GUI) && EditorWindow::PlatformApi()) return &kGui;
+#if defined(__linux__) || defined(__FreeBSD__)
+    if (!std::strcmp(id, CLAP_EXT_TIMER_SUPPORT)) return &kTimerSupport;
+    if (!std::strcmp(id, CLAP_EXT_POSIX_FD_SUPPORT)) return &kPosixFdSupport;
+#endif
     return nullptr;
 }
 

@@ -6,7 +6,8 @@
 // It loads the SFZ through the plugin's CLAP state (like a saved project), renders a few notes
 // offline, writes a 24-bit WAV, checks that the notes are audible and that the Volume parameter
 // mutes the output, and checks that saving the state returns the SFZ path. With --gui it also opens
-// the editor in a window for the given number of seconds.
+// the editor in a window for the given number of seconds (Windows; Linux with an X display, where
+// --screenshot also checks that the editor drew something).
 //
 // Exit code 0 = all checks passed.
 
@@ -39,6 +40,12 @@
 #include <shellapi.h>
 #else
 #include <dlfcn.h>
+#endif
+#if defined(SCP_TEST_HOST_X11)
+#include <poll.h>
+#include <unordered_set>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -111,6 +118,41 @@ const clap_host_params kHostParams = {
 };
 const clap_host_state kHostState = {[](const clap_host_t*) { ++g_dirtyMarks; }};
 
+// timer-support and posix-fd-support: the run loop of the Linux GUI test (RunGui fires them).
+struct HostTimer
+{
+    clap_id id;
+    uint32_t periodMs;
+    std::chrono::steady_clock::time_point next;
+};
+std::vector<HostTimer> g_timers;
+std::vector<int> g_fds;
+clap_id g_nextTimerId = 1;
+const clap_host_timer_support kHostTimer = {
+    [](const clap_host_t*, uint32_t periodMs, clap_id* id) {
+        *id = g_nextTimerId++;
+        g_timers.push_back({*id, std::max<uint32_t>(periodMs, 1), std::chrono::steady_clock::now()});
+        return true;
+    },
+    [](const clap_host_t*, clap_id id) {
+        const auto n = g_timers.size();
+        g_timers.erase(std::remove_if(g_timers.begin(), g_timers.end(), [id](const HostTimer& t) { return t.id == id; }), g_timers.end());
+        return g_timers.size() != n;
+    },
+};
+const clap_host_posix_fd_support kHostFd = {
+    [](const clap_host_t*, int fd, clap_posix_fd_flags_t) {
+        g_fds.push_back(fd);
+        return true;
+    },
+    [](const clap_host_t*, int, clap_posix_fd_flags_t) { return true; },
+    [](const clap_host_t*, int fd) {
+        const auto n = g_fds.size();
+        g_fds.erase(std::remove(g_fds.begin(), g_fds.end(), fd), g_fds.end());
+        return g_fds.size() != n;
+    },
+};
+
 const clap_host kHost = {
     CLAP_VERSION_INIT,
     nullptr,
@@ -121,6 +163,8 @@ const clap_host kHost = {
     [](const clap_host_t*, const char* id) -> const void* {
         if (!std::strcmp(id, CLAP_EXT_PARAMS)) return &kHostParams;
         if (!std::strcmp(id, CLAP_EXT_STATE)) return &kHostState;
+        if (!std::strcmp(id, CLAP_EXT_TIMER_SUPPORT)) return &kHostTimer;
+        if (!std::strcmp(id, CLAP_EXT_POSIX_FD_SUPPORT)) return &kHostFd;
         return nullptr;
     },
     [](const clap_host_t*) {},
@@ -351,6 +395,131 @@ void RunGui(const clap_plugin* plugin, double seconds, const fs::path& screensho
     gui->hide(plugin);
     gui->destroy(plugin);
     if (IsWindow(parent)) DestroyWindow(parent);
+    Check(true, "gui opened and closed");
+}
+#endif
+
+#if defined(SCP_TEST_HOST_X11)
+/// Copies the window's area of the screen (the editor is a child of it) into a 24-bit BMP and
+/// returns the number of distinct colors in it (0 if nothing could be read).
+size_t SaveX11WindowBmp(Display* d, Window w, int width, int height, const fs::path& file)
+{
+    int x = 0, y = 0;
+    Window child = 0;
+    XTranslateCoordinates(d, w, DefaultRootWindow(d), 0, 0, &x, &y, &child);
+    XImage* img = XGetImage(d, DefaultRootWindow(d), x, y, unsigned(width), unsigned(height), AllPlanes, ZPixmap);
+    if (!img) return 0;
+    const int stride = (width * 3 + 3) & ~3;
+    std::vector<char> pixels(size_t(stride) * size_t(height));
+    std::unordered_set<unsigned long> colors;
+    for (int row = 0; row < height; ++row)
+    {
+        char* dst = pixels.data() + size_t(height - 1 - row) * size_t(stride); // bottom-up
+        for (int col = 0; col < width; ++col)
+        {
+            const unsigned long p = XGetPixel(img, col, row);
+            colors.insert(p & 0xFFFFFF);
+            dst[col * 3 + 0] = char(p & 0xFF);
+            dst[col * 3 + 1] = char((p >> 8) & 0xFF);
+            dst[col * 3 + 2] = char((p >> 16) & 0xFF);
+        }
+    }
+    XDestroyImage(img);
+    std::ofstream f(file, std::ios::binary);
+    auto put = [&](uint32_t v, int n) {
+        for (int i = 0; i < n; ++i) f.put(char((v >> (8 * i)) & 0xFF));
+    };
+    f.write("BM", 2);
+    put(uint32_t(54 + pixels.size()), 4);
+    put(0, 4);
+    put(54, 4);
+    put(40, 4);
+    put(uint32_t(width), 4);
+    put(uint32_t(height), 4);
+    put(1, 2);
+    put(24, 2);
+    put(0, 4);
+    put(uint32_t(pixels.size()), 4);
+    put(2835, 4);
+    put(2835, 4);
+    put(0, 4);
+    put(0, 4);
+    f.write(pixels.data(), std::streamsize(pixels.size()));
+    return f.good() ? colors.size() : 0;
+}
+
+void RunGui(const clap_plugin* plugin, double seconds, const fs::path& screenshot)
+{
+    const auto* gui = static_cast<const clap_plugin_gui*>(plugin->get_extension(plugin, CLAP_EXT_GUI));
+    Check(gui != nullptr, "plugin has a gui extension");
+    if (!gui) return;
+    const auto* timer = static_cast<const clap_plugin_timer_support*>(plugin->get_extension(plugin, CLAP_EXT_TIMER_SUPPORT));
+    const auto* posixFd = static_cast<const clap_plugin_posix_fd_support*>(plugin->get_extension(plugin, CLAP_EXT_POSIX_FD_SUPPORT));
+    Check(timer && posixFd, "plugin has timer-support and posix-fd-support");
+    Check(gui->is_api_supported(plugin, CLAP_WINDOW_API_X11, false), "gui supports x11 embedding");
+    Check(gui->create(plugin, CLAP_WINDOW_API_X11, false), "gui.create");
+    gui->set_scale(plugin, 1.0);
+    uint32_t w = 0, h = 0;
+    gui->get_size(plugin, &w, &h);
+    Check(w > 0 && h > 0, "gui.get_size");
+
+    Display* d = XOpenDisplay(nullptr);
+    Check(d != nullptr, "X display for --gui (DISPLAY; xvfb-run on a headless machine)");
+    if (!d)
+    {
+        gui->destroy(plugin);
+        return;
+    }
+    const Window parent = XCreateSimpleWindow(d, DefaultRootWindow(d), 0, 0, w, h, 0, 0, 0);
+    XStoreName(d, parent, "scp_test_host - SampleCloud Player");
+    XMapWindow(d, parent);
+    XSync(d, False);
+    clap_window win{CLAP_WINDOW_API_X11, {nullptr}};
+    win.x11 = parent;
+    Check(gui->set_parent(plugin, &win), "gui.set_parent");
+    gui->show(plugin);
+    Check(!g_timers.empty(), "the editor registered a timer");
+    Check(!g_fds.empty(), "the editor registered its X connection");
+
+    const auto start = std::chrono::steady_clock::now();
+    const auto end = start + std::chrono::milliseconds(int(seconds * 1000));
+    bool shot = screenshot.empty();
+    while (std::chrono::steady_clock::now() < end)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (!shot && now > start + std::chrono::milliseconds(int(seconds * 500)))
+        {
+            shot = true;
+            const size_t colors = SaveX11WindowBmp(d, parent, int(w), int(h), screenshot);
+            std::printf("gui screenshot: %ux%u, %zu distinct colors\n", w, h, colors);
+            Check(colors > 0, "gui screenshot saved");
+            Check(colors > 32, "the editor drew its interface (more than 32 colors)");
+        }
+        if (g_callbackRequested.exchange(false)) plugin->on_main_thread(plugin);
+        std::vector<pollfd> pfds;
+        for (int fd : g_fds) pfds.push_back({fd, POLLIN, 0});
+        if (poll(pfds.data(), nfds_t(pfds.size()), 5) > 0)
+            for (const pollfd& p : pfds)
+                if (p.revents & POLLIN) posixFd->on_fd(plugin, p.fd, CLAP_POSIX_FD_READ);
+        const std::vector<HostTimer> due = g_timers; // a timer may unregister itself
+        for (const HostTimer& t : due)
+            if (std::chrono::steady_clock::now() >= t.next)
+            {
+                for (HostTimer& live : g_timers)
+                    if (live.id == t.id) live.next = std::chrono::steady_clock::now() + std::chrono::milliseconds(t.periodMs);
+                timer->on_timer(plugin, t.id);
+            }
+        while (XPending(d))
+        {
+            XEvent e;
+            XNextEvent(d, &e);
+        }
+    }
+    gui->hide(plugin);
+    gui->destroy(plugin);
+    Check(g_timers.empty() && g_fds.empty(), "the editor unregistered its timer and fd");
+    XDestroyWindow(d, parent);
+    XCloseDisplay(d);
     Check(true, "gui opened and closed");
 }
 #endif
@@ -699,6 +868,20 @@ int main(int argcRaw, char** argvRaw)
 
 #if defined(_WIN32)
     if (guiSeconds >= 0) RunGui(plugin, guiSeconds, screenshot);
+#elif defined(SCP_TEST_HOST_X11)
+    if (guiSeconds >= 0)
+        RunGui(plugin, guiSeconds, screenshot);
+    else if (const auto* gui = static_cast<const clap_plugin_gui*>(plugin->get_extension(plugin, CLAP_EXT_GUI)))
+    {
+        // No window without --gui (it needs an X display): check that the editor is built in.
+        Check(gui->is_api_supported(plugin, CLAP_WINDOW_API_X11, false), "gui supports x11 embedding");
+        Check(gui->create(plugin, CLAP_WINDOW_API_X11, false), "gui.create");
+        uint32_t w = 0, h = 0;
+        Check(gui->get_size(plugin, &w, &h) && w > 0 && h > 0, "gui.get_size");
+        gui->destroy(plugin);
+    }
+    else
+        Check(false, "plugin has a gui extension");
 #elif defined(__APPLE__)
     // No window here: check that the editor is built in (cocoa) and that create/destroy work.
     if (const auto* gui = static_cast<const clap_plugin_gui*>(plugin->get_extension(plugin, CLAP_EXT_GUI)))

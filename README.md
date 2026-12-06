@@ -16,7 +16,7 @@ The plugin is native CLAP, wrapped to VST3 with
 |---|---|
 | Windows | CLAP + VST3 with editor |
 | macOS | CLAP, VST3 and AUv2 with editor (built in CI; not yet tried in a DAW) |
-| Linux | builds CLAP and VST3 without an editor yet |
+| Linux | CLAP + VST3 with editor (X11 + OpenGL; tested in CI under Xvfb, not yet in a DAW) |
 
 What works (milestone 1): open a local `.sfz` (button or drag and drop), see what was loaded and
 which opcodes are not supported, automatable Volume, CLAP notes or raw MIDI (notes, CC, pitch
@@ -61,8 +61,7 @@ LED meters), the downloads folder, and the folders searched for instruments.
 ## Build
 
 Needs CMake 3.21+ and a C++17 compiler (Visual Studio 2022 on Windows, Xcode command line tools on
-macOS, GCC or Clang on Linux; on Linux also the libcurl development package, e.g.
-`libcurl4-openssl-dev`). The first configure downloads clap-wrapper, the CLAP SDK, the VST3 SDK,
+macOS, GCC or Clang on Linux). The first configure downloads clap-wrapper, the CLAP SDK, the VST3 SDK,
 Dear ImGui and samplecloud-cpp into the build folder.
 
 ```sh
@@ -74,6 +73,17 @@ ctest --test-dir build -C Release
 ```
 
 Already cloned without submodules: `git submodule update --init --recursive`.
+
+Linux also needs the libcurl, X11 and OpenGL development packages; Debian/Ubuntu:
+
+```sh
+sudo apt install build-essential cmake git libcurl4-openssl-dev libx11-dev libgl-dev
+```
+
+(Fedora: `libcurl-devel libX11-devel mesa-libGL-devel`; Arch: `curl libx11 libglvnd`.) Without the
+X11 / OpenGL files the plugin still builds, without an editor. At run time the editor uses the
+host's CLAP timer and fd support (VST3: the host's run loop, through clap-wrapper), `xdg-open` for
+links and folders, and `zenity` or `kdialog` for the file dialogs.
 
 The plugins land in `build/plugins/`: on Windows `CLAP/Release/SampleCloud Player.clap` and the
 bundle `VST3/SampleCloud Player.vst3`. Copy them to `%COMMONPROGRAMFILES%\CLAP` and
@@ -92,7 +102,9 @@ Without `--sfz` it writes a small test instrument. It loads the instrument throu
 saved state, renders a few notes offline into `render.wav`, and checks that they are audible,
 that the Volume parameter mutes, and that the state (path, volume, sample.cloud asset id)
 round-trips. `SCP_EDITOR_TAB=cloud` opens the editor on the sample.cloud tab. `ctest` runs it as `scp_render`.
-`--gui` opens a window on Windows only; on macOS the test checks that the editor (cocoa) is built in.
+`--gui` opens a window on Windows and on Linux (X11: an X display is needed, e.g.
+`xvfb-run -a scp_test_host ... --gui 4 --screenshot gui.bmp`, which also checks that the editor
+drew something); on macOS the test checks that the editor (cocoa) is built in.
 The VST3 build passes Steinberg's validator (build it from the VST3 SDK in
 `build/cpm/vst3sdk` with `SMTG_ENABLE_VST3_HOSTING_EXAMPLES=ON`).
 
@@ -103,6 +115,7 @@ src/                 plugin (CLAP API), sfizz engine wrapper, state, ImGui edito
                      cloud_session (sample.cloud sign-in, search, downloads on worker threads)
 src/win32/           Windows editor window (child HWND + Direct3D 11) and OS services
 src/mac/             macOS editor view (child NSView + Metal) and OS services
+src/linux/           Linux editor window (X11 child + OpenGL/GLX) and OS services (xdg-open, zenity/kdialog)
 tools/scp_test_host  command-line host used by the tests
 external/sfizz       sfizz fork (submodule, branch samplecloud)
 cmake/               dependencies

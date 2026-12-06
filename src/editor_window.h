@@ -3,8 +3,8 @@
 // a GPU swap chain and one Dear ImGui context per plugin instance. The ImGui content itself is
 // EditorUi (editor_ui.h), shared by all platforms.
 //
-// Implementations: win32/editor_window_win32.cpp (Win32 + D3D11), mac/editor_window_mac.mm (NSView + Metal).
-// Planned: linux/editor_window_x11.cpp (X11 + OpenGL).
+// Implementations: win32/editor_window_win32.cpp (Win32 + D3D11), mac/editor_window_mac.mm (NSView + Metal),
+// linux/editor_window_x11.cpp (X11 + OpenGL/GLX).
 
 #include <clap/clap.h>
 
@@ -38,6 +38,10 @@ public:
     virtual void SetSize(uint32_t width, uint32_t height) = 0;
     virtual void SetScale(double scale) = 0;
     virtual void Show(bool visible) = 0;
+    /// The host's run loop (CLAP timer-support / posix-fd-support), used where the window has no
+    /// event loop of its own (X11). Main thread.
+    virtual void OnTimer(clap_id /*timerId*/) {}
+    virtual void OnPosixFd(int /*fd*/, clap_posix_fd_flags_t /*flags*/) {}
 };
 
 } // namespace scp

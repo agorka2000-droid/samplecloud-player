@@ -61,6 +61,8 @@ public:
     void TakePeaks(float& left, float& right);
 
     double GuiScale() const { return m_guiScale; }
+    /// The host, for the editor's run-loop hooks (timer-support, posix-fd-support).
+    const clap_host* Host() const { return m_host; }
 
 private:
     explicit PlayerPlugin(const clap_host* host);
