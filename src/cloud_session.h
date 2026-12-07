@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -42,6 +43,28 @@ private:
     std::mutex m_mutex;
     std::condition_variable m_cv;
     std::function<void()> m_pending;
+    bool m_quit = false;
+    std::thread m_thread;
+};
+
+/// One background thread that runs jobs in the order they were posted.
+class JobQueue
+{
+public:
+    JobQueue() = default;
+    ~JobQueue() { Stop(); }
+    JobQueue(const JobQueue&) = delete;
+    JobQueue& operator=(const JobQueue&) = delete;
+
+    void Post(std::function<void()> job);
+    void Stop();
+
+private:
+    void Run();
+
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::deque<std::function<void()>> m_jobs;
     bool m_quit = false;
     std::thread m_thread;
 };
@@ -142,6 +165,24 @@ public:
         std::string infoArtPath;
         /// The cover's main color (0xRRGGBB), -1 if unknown.
         int64_t infoArtColor = -1;
+
+        /// Scopes of the session (from /v1/me); empty if unknown.
+        std::vector<std::string> scopes;
+
+        // sound generation
+        std::vector<samplecloud::GenerationModel> genModels; ///< empty until loaded
+        bool genModelsLoading = false;
+        std::string genModelsError;
+        std::vector<samplecloud::Generation> generations; ///< newest first
+        samplecloud::GenerationUsage genUsage;
+        bool genListLoading = false;
+        bool genListLoaded = false;
+        bool genStarting = false;
+        std::string genError;
+        /// The session was signed in without the "generate" scope: sign in again to generate.
+        bool genNeedsScope = false;
+        std::string genFetchingId; ///< the generation whose audio is downloading to be loaded
+        std::map<std::string, std::string> genFiles; ///< generation id -> its .sfz on this computer (UTF-8)
     };
 
     /// requestMainThread: asks the host for a main-thread callback (clap_host::request_callback);
@@ -177,6 +218,21 @@ public:
     /// Main thread: a downloaded program to load, as {path, assetId}.
     std::optional<std::pair<std::string, std::string>> TakeLoad();
 
+    // --- sound generation (sample.cloud's generator: the site's models and daily limit) -------
+    void LoadGenerationModels();
+    void LoadGenerations();
+    void Generate(const samplecloud::GenerationRequest& request);
+    /// Deletes it on sample.cloud; a copy on this computer stays.
+    void DeleteGeneration(const std::string& id);
+    /// Downloads the sound (once), writes an .sfz that plays it across the keyboard and loads it.
+    void LoadGeneration(const std::string& id);
+    void ClearGenerationError();
+    /// Where generated sounds are kept: "Generated" in the downloads folder.
+    static std::string GeneratedFolder();
+    /// What the player tells the server its sounds are for: the server may leave out models that
+    /// make no sense in a sampler (loops, for one).
+    static constexpr const char* kGenerationPurpose = "sfz-player";
+
     static std::string AssetPageUrl(const std::string& assetId);
     static std::string LibraryRoot();
 
@@ -185,6 +241,11 @@ private:
     void Update(const std::function<void(View&)>& f);
     void HandleSignedOutError(const samplecloud::Error& e);
     void RunGet(samplecloud::Target target, std::string title, bool acceptTerms);
+    /// Polls queued and running generations every two seconds until none is left.
+    void StartGenerationPolling();
+    void PollGenerations();
+    /// The error of a generation call, for the view (and the scope flag on a 403 about it).
+    void SetGenerationError(View& v, const samplecloud::Error& e);
 
     std::shared_ptr<samplecloud::Client> m_client;
     std::function<void()> m_requestMainThread;
@@ -195,9 +256,12 @@ private:
 
     std::atomic<bool> m_cancelSignIn{false};
     std::atomic<bool> m_cancelInstall{false};
+    std::atomic<bool> m_stopping{false};
+    bool m_polling = false; ///< a poll loop runs (guarded by m_mutex)
 
     // Last members: destroyed (stopped and joined) first.
-    LatestJobThread m_accountJobs, m_searchJobs, m_libraryJobs, m_installJobs, m_infoJobs;
+    LatestJobThread m_accountJobs, m_searchJobs, m_libraryJobs, m_installJobs, m_infoJobs, m_genModelJobs, m_genPollJobs;
+    JobQueue m_genJobs;
 };
 
 } // namespace scp

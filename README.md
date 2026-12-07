@@ -51,6 +51,10 @@ for everyone who wants to connect their own.
   fetches the instrument with hash checks, keeps it in a local library shared with the
   [command-line client](https://sample.cloud/docs/), and plays it. Your sample.cloud library follows
   you to every machine; a project opened where the files are missing offers to download them.
+- **Generate sounds** from a description with the open models of
+  [sample.cloud/generate](https://sample.cloud/generate) (sound effects, one-shots and more, within
+  the account's free daily limit). Load plays the result across the keyboard; the WAV and a small
+  .sfz stay in the Generated folder.
 - **Any SFZ from disk** too: open a file, drop it on the window, or step through a folder with the
   arrows.
 - **Credits on screen.** The display shows the cover, author, pack and license with links, and

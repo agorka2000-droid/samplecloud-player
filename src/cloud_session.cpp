@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -54,10 +55,51 @@ void LatestJobThread::Run()
     }
 }
 
+// --- JobQueue ------------------------------------------------------------------------------------
+
+void JobQueue::Post(std::function<void()> job)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_quit) return;
+    m_jobs.push_back(std::move(job));
+    if (!m_thread.joinable()) m_thread = std::thread([this] { Run(); });
+    m_cv.notify_one();
+}
+
+void JobQueue::Stop()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_quit = true;
+        m_jobs.clear();
+        m_cv.notify_one();
+    }
+    if (m_thread.joinable()) m_thread.join();
+}
+
+void JobQueue::Run()
+{
+    for (;;)
+    {
+        std::function<void()> job;
+        {
+            std::unique_lock<std::mutex> lock(m_mutex);
+            m_cv.wait(lock, [this] { return m_quit || !m_jobs.empty(); });
+            if (m_quit) return;
+            job = std::move(m_jobs.front());
+            m_jobs.pop_front();
+        }
+        job();
+    }
+}
+
 // --- shared client -------------------------------------------------------------------------------
 
 namespace
 {
+/// What the player signs in for: the library and downloads, and generating sounds.
+std::string SignInScopes() { return sc::ClientConfig{}.scopes + " generate"; }
+
 std::shared_ptr<sc::Client> SharedClient()
 {
     // One client per process while any instance uses it; it goes away with the last instance
@@ -122,6 +164,10 @@ CloudSession::~CloudSession()
 {
     m_cancelSignIn = true;
     m_cancelInstall = true;
+    m_stopping = true;
+    m_genJobs.Stop();
+    m_genPollJobs.Stop();
+    m_genModelJobs.Stop();
     m_installJobs.Stop();
     m_accountJobs.Stop();
     m_searchJobs.Stop();
@@ -303,6 +349,8 @@ void CloudSession::HandleSignedOutError(const sc::Error& e)
         v.userName.clear();
         v.library.clear();
         v.libraryLoaded = false;
+        v.generations.clear();
+        v.genListLoaded = false;
     });
 }
 
@@ -320,6 +368,8 @@ void CloudSession::CheckAccount()
             v.account = Account::SignedIn;
             v.userName = me->name.empty() ? me->handle : me->name;
             v.accountMessage.clear();
+            v.scopes = me->scopes;
+            v.genNeedsScope = !me->scopes.empty() && std::find(me->scopes.begin(), me->scopes.end(), "generate") == me->scopes.end();
         }
         else if (me.error().kind == sc::Error::Kind::NotSignedIn)
             v.account = Account::SignedOut;
@@ -341,7 +391,9 @@ void CloudSession::SignIn()
         v.accountMessage.clear();
     });
     m_accountJobs.Post([this] {
-        auto da = m_client->StartDeviceAuthorization();
+        // with "generate"; a server that does not give it to the player yet gets the plain sign-in
+        auto da = m_client->StartDeviceAuthorization(SignInScopes());
+        if (!da && da.error().Is("invalid_scope")) da = m_client->StartDeviceAuthorization();
         if (!da)
         {
             Update([&](View& v) {
@@ -370,6 +422,8 @@ void CloudSession::SignIn()
         Update([](View& v) {
             v.userCode.clear();
             v.verificationUrl.clear();
+            v.genListLoaded = false; // the generator may open up with the new session
+            v.genError.clear();
         });
         CheckAccount();
     });
@@ -388,6 +442,11 @@ void CloudSession::SignOut()
             v.library.clear();
             v.libraryLoaded = false;
             v.accountMessage.clear();
+            v.scopes.clear();
+            v.generations.clear();
+            v.genListLoaded = false;
+            v.genNeedsScope = false;
+            v.genError.clear();
         });
     });
 }
@@ -651,6 +710,296 @@ void CloudSession::ClearInstallMessage()
         v.installMessage.clear();
         v.installFailed = false;
     });
+}
+
+// --- sound generation ----------------------------------------------------------------------------
+
+namespace
+{
+/// The file name of a generated sound, without extension: its prompt, cleaned, and the end of its
+/// id ("Punchy acoustic kick drum GVFNCH").
+std::string GenerationStem(const sc::Generation& g)
+{
+    std::string words;
+    for (unsigned char c : g.prompt)
+    {
+        const bool keep = std::isalnum(c) || c == '-' || c >= 0x80; // letters of any language stay
+        if (keep)
+            words += char(c);
+        else if (!words.empty() && words.back() != ' ')
+            words += ' ';
+    }
+    while (!words.empty() && words.back() == ' ') words.pop_back();
+    if (words.size() > 40)
+    {
+        size_t cut = words.rfind(' ', 40);
+        if (cut == std::string::npos || cut < 12) cut = 40;
+        while (cut > 0 && (static_cast<unsigned char>(words[cut]) & 0xC0) == 0x80) --cut; // not inside a UTF-8 letter
+        words.resize(cut);
+        while (!words.empty() && words.back() == ' ') words.pop_back();
+    }
+    if (words.empty()) words = "Generated";
+    std::string tail = g.id.size() > 6 ? g.id.substr(g.id.size() - 6) : g.id;
+    for (char& ch : tail)
+        if (!std::isalnum(static_cast<unsigned char>(ch))) ch = '_';
+    return words + " " + tail;
+}
+
+std::filesystem::path GenerationSfz(const sc::Generation& g)
+{
+    return sc::PathFromUtf8(CloudSession::GeneratedFolder()) / sc::PathFromUtf8(GenerationStem(g) + ".sfz");
+}
+
+/// One line of an .sfz comment: no line breaks.
+std::string CommentText(std::string s)
+{
+    for (char& c : s)
+        if (c == '\n' || c == '\r') c = ' ';
+    return s;
+}
+
+/// An .sfz that plays the sound across the keyboard, C4 at its own pitch. Short sounds (hits,
+/// one-shots) play to their end; longer ones stop when the key is let go.
+std::string GenerationSfzText(const sc::Generation& g, const std::string& wavName)
+{
+    std::string s;
+    s += "// Generated on sample.cloud with " + CommentText(g.modelName.empty() ? g.model : g.modelName) + "\n";
+    s += "// Prompt: " + CommentText(g.prompt) + "\n";
+    if (g.seed) s += "// Seed: " + std::to_string(*g.seed) + "\n";
+    s += "// Generation: " + g.id + "\n\n";
+    s += "<region>\nsample=" + wavName + "\nlokey=0 hikey=127 pitch_keycenter=60\n";
+    const double seconds = g.durationMs > 0 ? double(g.durationMs) / 1000.0 : g.seconds;
+    if (seconds > 0 && seconds <= 3.0)
+        s += "loop_mode=one_shot\n";
+    else
+        s += "ampeg_release=0.3\n";
+    return s;
+}
+} // namespace
+
+std::string CloudSession::GeneratedFolder() { return sc::PathToUtf8(sc::PathFromUtf8(EffectiveLibraryRoot()) / "Generated"); }
+
+void CloudSession::SetGenerationError(View& v, const sc::Error& e)
+{
+    if (e.kind == sc::Error::Kind::Api && e.status == 403 && e.message.find("scope") != std::string::npos)
+    {
+        v.genNeedsScope = true;
+        v.genError.clear();
+        return;
+    }
+    v.genError = Friendly(e);
+}
+
+void CloudSession::ClearGenerationError()
+{
+    Update([](View& v) { v.genError.clear(); });
+}
+
+void CloudSession::LoadGenerationModels()
+{
+    Update([](View& v) {
+        v.genModelsLoading = true;
+        v.genModelsError.clear();
+    });
+    m_genModelJobs.Post([this] {
+        auto r = m_client->GenerationModels(kGenerationPurpose);
+        Update([&](View& v) {
+            v.genModelsLoading = false;
+            if (r)
+                v.genModels = std::move(*r);
+            else
+                v.genModelsError = Friendly(r.error());
+        });
+    });
+}
+
+void CloudSession::LoadGenerations()
+{
+    Update([](View& v) { v.genListLoading = true; });
+    m_genJobs.Post([this] {
+        auto r = m_client->ListGenerations(30);
+        if (!r) HandleSignedOutError(r.error());
+        std::map<std::string, std::string> files;
+        if (r)
+            for (const auto& g : r->items)
+            {
+                std::error_code ec;
+                const auto sfz = GenerationSfz(g);
+                if (std::filesystem::exists(sfz, ec)) files[g.id] = sc::PathToUtf8(sfz);
+            }
+        bool pending = false;
+        Update([&](View& v) {
+            v.genListLoading = false;
+            v.genListLoaded = true;
+            if (!r)
+            {
+                SetGenerationError(v, r.error());
+                return;
+            }
+            v.generations = std::move(r->items);
+            v.genUsage = r->usage;
+            v.genFiles = std::move(files);
+            for (const auto& g : v.generations) pending = pending || g.Pending();
+        });
+        if (pending) StartGenerationPolling();
+    });
+}
+
+void CloudSession::Generate(const sc::GenerationRequest& request)
+{
+    Update([](View& v) {
+        v.genStarting = true;
+        v.genError.clear();
+    });
+    m_genJobs.Post([this, request] {
+        auto r = m_client->CreateGeneration(request);
+        if (!r) HandleSignedOutError(r.error());
+        Update([&](View& v) {
+            v.genStarting = false;
+            if (!r)
+            {
+                SetGenerationError(v, r.error());
+                return;
+            }
+            v.generations.insert(v.generations.begin(), *r);
+            v.genUsage.usedToday++;
+            v.genUsage.pending++;
+        });
+        if (r) StartGenerationPolling();
+    });
+}
+
+void CloudSession::DeleteGeneration(const std::string& id)
+{
+    m_genJobs.Post([this, id] {
+        auto r = m_client->DeleteGeneration(id);
+        Update([&](View& v) {
+            if (!r && r.error().status != 404)
+            {
+                SetGenerationError(v, r.error());
+                return;
+            }
+            v.generations.erase(std::remove_if(v.generations.begin(), v.generations.end(), [&](const sc::Generation& g) { return g.id == id; }),
+                                v.generations.end());
+        });
+    });
+}
+
+void CloudSession::LoadGeneration(const std::string& id)
+{
+    std::optional<sc::Generation> gen;
+    std::string known;
+    Update([&](View& v) {
+        for (const auto& g : v.generations)
+            if (g.id == id) gen = g;
+        if (const auto it = v.genFiles.find(id); it != v.genFiles.end()) known = it->second;
+        if (gen && known.empty()) v.genFetchingId = id;
+        v.genError.clear();
+    });
+    if (!gen) return;
+    std::error_code ec;
+    if (!known.empty() && std::filesystem::exists(sc::PathFromUtf8(known), ec))
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_load = std::make_pair(known, std::string());
+        }
+        if (m_requestMainThread) m_requestMainThread();
+        return;
+    }
+    Update([&](View& v) { v.genFetchingId = id; });
+    m_genJobs.Post([this, g = *gen] {
+        const std::filesystem::path sfz = GenerationSfz(g);
+        const std::filesystem::path wav = std::filesystem::path(sfz).replace_extension(".wav");
+        auto r = m_client->DownloadGenerationAudio(g, wav, &m_stopping);
+        std::string error;
+        if (r)
+        {
+            const auto tmp = std::filesystem::path(sfz).concat(".tmp");
+            {
+                std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+                out << GenerationSfzText(g, sc::PathToUtf8(wav.filename()));
+                if (!out) error = "Cannot write " + sc::PathToUtf8(sfz);
+            }
+            std::error_code ec;
+            if (error.empty()) std::filesystem::rename(tmp, sfz, ec);
+            if (ec) error = "Cannot write " + sc::PathToUtf8(sfz);
+        }
+        const std::string sfzPath = sc::PathToUtf8(sfz);
+        Update([&](View& v) {
+            v.genFetchingId.clear();
+            if (!r)
+                SetGenerationError(v, r.error());
+            else if (!error.empty())
+                v.genError = error;
+            else
+                v.genFiles[g.id] = sfzPath;
+        });
+        if (r && error.empty())
+        {
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_load = std::make_pair(sfzPath, std::string());
+            }
+            if (m_requestMainThread) m_requestMainThread();
+        }
+    });
+}
+
+void CloudSession::StartGenerationPolling()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_polling) return;
+        m_polling = true;
+    }
+    m_genPollJobs.Post([this] { PollGenerations(); });
+}
+
+void CloudSession::PollGenerations()
+{
+    for (;;)
+    {
+        for (int i = 0; i < 20; ++i) // two seconds, a quick exit when the plugin goes away
+        {
+            if (m_stopping) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        std::vector<std::string> pending;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            for (const auto& g : m_view.generations)
+                if (g.Pending()) pending.push_back(g.id);
+            if (pending.empty() || m_view.account != Account::SignedIn)
+            {
+                m_polling = false;
+                return;
+            }
+        }
+        bool finished = false;
+        for (const auto& id : pending)
+        {
+            if (m_stopping) return;
+            auto r = m_client->GetGeneration(id);
+            if (!r)
+            {
+                HandleSignedOutError(r.error());
+                if (r.error().status == 404) // deleted elsewhere
+                    Update([&](View& v) {
+                        v.generations.erase(std::remove_if(v.generations.begin(), v.generations.end(), [&](const sc::Generation& g) { return g.id == id; }),
+                                            v.generations.end());
+                    });
+                continue;
+            }
+            finished = finished || !r->Pending();
+            Update([&](View& v) {
+                for (auto& g : v.generations)
+                    if (g.id == id) g = *r;
+            });
+        }
+        if (finished) // the usage counts changed
+            if (auto list = m_client->ListGenerations(1)) Update([&](View& v) { v.genUsage = list->usage; });
+    }
 }
 
 std::optional<std::pair<std::string, std::string>> CloudSession::TakeLoad()

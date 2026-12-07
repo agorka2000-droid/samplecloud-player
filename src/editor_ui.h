@@ -63,6 +63,7 @@ private:
         Catalog,
         Library,
         Disk,
+        Generate,
     };
     enum class FolderPick
     {
@@ -94,6 +95,8 @@ private:
     void DrawAbout();
     void DrawSettings();
     void DrawDisk(const CloudSession::View& v, float bottomH);
+    /// Browse > Generate: the request on the left, the user's generations on the right.
+    void DrawGenerate(const CloudSession::View& v, CloudSession* cloud, float bottomH);
     void ApplyThemeColors();
     /// Writes the decoded cover into its place in the atlas (cropped square, scaled down).
     void FillArt();
@@ -177,6 +180,19 @@ private:
     CloudMode m_cloudMode = CloudMode::Catalog;
     char m_search[256] = {};
     CloudSession::SearchFilters m_filters; ///< what the next search asks for
+
+    // Browse > Generate: the request being written
+    std::string m_genModel;         ///< model id; empty = the first one
+    char m_genPrompt[301] = {};
+    float m_genSeconds = 0;         ///< 0 = the model's default
+    bool m_genAutoBpm = true;
+    int m_genBpm = 120;
+    int m_genTonic = 0;             ///< 0 = any key, else kTonics[i - 1]
+    int m_genScale = 1;             ///< 0 major, 1 minor
+    int m_genMeter = 0;             ///< 0 = any
+    char m_genLyrics[1001] = {};
+    bool m_genFixedSeed = false;
+    int m_genSeed = 1;
 
     // keyboard: the key the mouse plays
     int m_mouseKey = -1;
