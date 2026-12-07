@@ -3002,7 +3002,10 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, CloudSession* cp, float
     {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Your sounds", ImGuiTableColumnFlags_WidthStretch, 3.0f);
-        ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Sound effect").x);
+        float typeW = ImGui::CalcTextSize("Sound effect").x; // as wide as the longest model label
+        for (const auto& m : v.genModels) typeW = std::max(typeW, ImGui::CalcTextSize(m.label.c_str()).x);
+        for (const auto& g : v.generations) typeW = std::max(typeW, ImGui::CalcTextSize(g.modelLabel.c_str()).x);
+        ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, typeW);
         ImGui::TableSetupColumn("Length", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("10.0 s").x);
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, actionW);
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFrameHeight());
