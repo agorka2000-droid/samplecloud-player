@@ -437,16 +437,14 @@ private:
         {
             auto drop = reinterpret_cast<HDROP>(wParam);
             const UINT n = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
-            for (UINT i = 0; i < n && self->m_ui; ++i)
+            std::vector<std::string> paths;
+            for (UINT i = 0; i < n; ++i)
             {
                 wchar_t path[MAX_PATH * 4];
-                if (DragQueryFileW(drop, i, path, UINT(std::size(path))))
-                {
-                    self->m_ui->OnFileDropped(WideToUtf8(path));
-                    break; // one instrument at a time
-                }
+                if (DragQueryFileW(drop, i, path, UINT(std::size(path)))) paths.push_back(WideToUtf8(path));
             }
             DragFinish(drop);
+            if (self->m_ui && !paths.empty()) self->m_ui->OnFilesDropped(paths);
             return 0;
         }
         default: break;

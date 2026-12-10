@@ -96,6 +96,8 @@ bool SetSettings(const Settings& s)
 
 std::string DefaultLibraryRoot() { return sc::PathToUtf8(sc::LocalLibrary::DefaultRoot()); }
 
+std::string MyInstrumentsFolder() { return sc::PathToUtf8(sc::LocalLibrary::DefaultRoot().parent_path() / "My Instruments"); }
+
 std::string EffectiveLibraryRoot()
 {
     const Settings s = GetSettings();

@@ -132,6 +132,7 @@ enum class DialogKind
 {
     OpenSfz,
     Folder,
+    AudioFiles, ///< several; the paths one per line
 };
 
 /// The first dialog tool that is installed asks; nullopt if it was cancelled or there is none.
@@ -144,6 +145,13 @@ std::optional<std::string> RunDialog(DialogKind kind, void* nativeParent, const 
         std::vector<std::string> a = {program, "--file-selection", "--title=" + title};
         if (kind == DialogKind::Folder)
             a.push_back("--directory");
+        else if (kind == DialogKind::AudioFiles)
+        {
+            a.push_back("--multiple");
+            a.push_back("--separator=\n");
+            a.push_back("--file-filter=Audio files | *.wav *.WAV *.aif *.aiff *.AIF *.AIFF *.flac *.FLAC *.ogg *.OGG");
+            a.push_back("--file-filter=All files | *");
+        }
         else
         {
             a.push_back("--file-filter=SFZ instruments | *.sfz *.SFZ");
@@ -164,6 +172,14 @@ std::optional<std::string> RunDialog(DialogKind kind, void* nativeParent, const 
             a.push_back("--getexistingdirectory");
             a.push_back(dir.empty() ? "." : dir);
         }
+        else if (kind == DialogKind::AudioFiles)
+        {
+            a.push_back("--getopenfilename");
+            a.push_back(dir.empty() ? "." : dir);
+            a.push_back("Audio files (*.wav *.WAV *.aif *.aiff *.flac *.FLAC *.ogg *.OGG)");
+            a.push_back("--multiple");
+            a.push_back("--separate-output");
+        }
         else
         {
             a.push_back("--getopenfilename");
@@ -183,6 +199,12 @@ std::optional<std::string> RunDialog(DialogKind kind, void* nativeParent, const 
         if (!out) continue; // not installed: try the next one
         if (!ok) return std::nullopt; // cancelled
         std::string path = *out;
+        if (kind == DialogKind::AudioFiles)
+        {
+            while (!path.empty() && (path.back() == '\n' || path.back() == '\r')) path.pop_back();
+            if (path.empty()) return std::nullopt;
+            return path; // one per line
+        }
         const size_t nl = path.find('\n');
         if (nl != std::string::npos) path.resize(nl);
         if (path.empty()) return std::nullopt;
@@ -209,6 +231,22 @@ std::optional<std::string> PickSfzFile(void* nativeParent, const std::string& in
 std::optional<std::string> PickFolder(void* nativeParent, const std::string& title, const std::string& initialUtf8Path)
 {
     return RunDialog(DialogKind::Folder, nativeParent, title, initialUtf8Path);
+}
+
+std::vector<std::string> PickAudioFiles(void* nativeParent, const std::string& title)
+{
+    std::vector<std::string> result;
+    const std::optional<std::string> out = RunDialog(DialogKind::AudioFiles, nativeParent, title, {});
+    if (!out) return result;
+    size_t start = 0;
+    while (start <= out->size())
+    {
+        size_t end = out->find('\n', start);
+        if (end == std::string::npos) end = out->size();
+        if (end > start) result.push_back(out->substr(start, end - start));
+        start = end + 1;
+    }
+    return result;
 }
 
 bool OpenFolder(const std::string& utf8Path)

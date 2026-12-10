@@ -5,6 +5,7 @@
 #include "cloud_session.h"
 #include "local_scan.h"
 #include "sfz_engine.h"
+#include "sfz_import.h"
 #include "sfz_sound.h"
 
 #include <clap/clap.h>
@@ -43,7 +44,9 @@ public:
     /// inside it; the window must not render re-entrantly while this runs.
     void RunDeferredActions();
     /// A file dropped onto the window (UTF-8).
-    void OnFileDropped(const std::string& utf8Path);
+    /// Files dropped on the editor: an .sfz loads; audio files (or folders of them) start a new
+    /// instrument on the Mapping page.
+    void OnFilesDropped(const std::vector<std::string>& utf8Paths);
     /// True once after the font atlas got new pixels (a cover): the window uploads its texture
     /// again before the next frame.
     bool TakeTextureDirty()
@@ -113,7 +116,25 @@ private:
     /// A vertical slider for one opcode. True when a drag ends with the value changed (in v).
     bool SoundSlider(const char* id, const SoundParam& p, float& v, float lo, float hi, ImVec2 size, uint32_t rgb, bool own);
     /// Changes the .sfz on disk and loads the program again; the change can be undone.
-    void EditSfz(const SfzEngine::Info& info, const TextEdit& e, const std::string& what, int block, const std::string& opcode, float value, bool removed);
+    bool EditSfz(const SfzEngine::Info& info, const std::vector<TextEdit>& edits, const std::string& what);
+    /// One value from the Sound tab, shown as written until the program has loaded again.
+    void EditSfzValue(const SfzEngine::Info& info, const TextEdit& e, const std::string& what, int block, const std::string& opcode, float value, bool removed);
+    /// The Mapping page's "New from samples": the plan, its options, Create.
+    void DrawImport();
+    void DrawImportPreview(float height);
+    /// Adds audio files (and the ones in dropped folders) to the new instrument, opening it.
+    void StartImport(const std::vector<std::string>& utf8Paths);
+    void StartImportEmpty();
+    /// A zone on the map: its keys, velocities and root key.
+    struct ZoneRect
+    {
+        int lokey = 0, hikey = 127, lovel = 1, hivel = 127, root = 60;
+        bool operator==(const ZoneRect& o) const { return lokey == o.lokey && hikey == o.hikey && lovel == o.lovel && hivel == o.hivel && root == o.root; }
+        bool operator!=(const ZoneRect& o) const { return !(*this == o); }
+    };
+    /// Writes a dragged zone's new keys, velocities and root into its <region> (and the ones in the
+    /// same place with it, unless `alone`).
+    void MoveZone(const SfzEngine::Info& info, int region, const ZoneRect& from, const ZoneRect& to, bool alone);
     void UndoSfzEdit(const SfzEngine::Info& info);
     /// Loads the program again when its .sfz (or an included file) changes on disk.
     void WatchProgramFiles(const SfzEngine::Info& info);
@@ -257,6 +278,28 @@ private:
     unsigned m_sliderDragId = 0; ///< the slider being dragged, its value
     float m_sliderDragValue = 0, m_sliderDragNorm = 0;
     bool m_sliderMoved = false;
+
+    // a new instrument from samples
+    bool m_importOpen = false;
+    ImportPlan m_import;
+    char m_importName[96] = {};
+    bool m_importCopy = true;
+    std::string m_importFolder; ///< where it goes; empty: My Instruments
+    std::string m_importError;
+    int m_importSelected = -1;
+    bool m_importPick = false, m_importFolderPick = false;
+
+    // dragging a zone on the map: its edges, all of it, or its root key
+    int m_zoneDrag = 0; ///< what is dragged (bits: left, right, top, bottom, body, root)
+    int m_zoneDragRegion = -1;
+    int m_zoneDragAxis = 0; ///< a moved zone: 0 not yet, 1 along the keys, 2 along velocity, 3 both
+    bool m_zoneDragMoved = false;
+    bool m_zoneSelectedOnPress = false;
+    int m_devDragStep = 0; ///< SCP_EDITOR_DRAG
+    float m_zoneDragStartX = 0, m_zoneDragStartY = 0;
+    ZoneRect m_zoneFrom, m_zoneTo;
+    std::shared_ptr<const ProgramMap> m_zonePendingProgram; ///< zones dropped on it, shown where they went until it loads again
+    std::vector<std::pair<int, ZoneRect>> m_zonePendingRects;
     char m_mapFilter[128] = {};
     bool m_mapOnlyMissing = false;
     bool m_mapScrollToRow = false; ///< bring the selected zone's row into view once

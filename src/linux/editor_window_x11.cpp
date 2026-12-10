@@ -856,18 +856,23 @@ private:
     void FinishDrop(const XSelectionEvent& s)
     {
         const std::string list = ReadProperty(m_window, s.property);
-        std::string path;
+        std::vector<std::string> paths;
         size_t start = 0;
-        while (start < list.size() && path.empty()) // the first file of the list: one instrument at a time
+        while (start < list.size())
         {
             size_t end = list.find('\n', start);
             if (end == std::string::npos) end = list.size();
-            const std::string line = list.substr(start, end - start);
-            if (!line.empty() && line[0] != '#') path = FileUriToPath(line);
+            std::string line = list.substr(start, end - start);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (!line.empty() && line[0] != '#')
+            {
+                std::string path = FileUriToPath(line);
+                if (!path.empty()) paths.push_back(std::move(path));
+            }
             start = end + 1;
         }
-        SendDndFinished(!path.empty());
-        if (!path.empty() && m_ui) m_ui->OnFileDropped(path);
+        SendDndFinished(!paths.empty());
+        if (!paths.empty() && m_ui) m_ui->OnFilesDropped(paths);
     }
 
     void SendDndFinished(bool accepted)

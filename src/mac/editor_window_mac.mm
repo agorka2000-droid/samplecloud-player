@@ -294,11 +294,11 @@ public:
 
     ImGuiContext* Context() const { return m_ctx; }
     void BackingChanged() { m_fontsDirty = true; }
-    void FileDropped(const std::string& utf8Path)
+    void FilesDropped(const std::vector<std::string>& utf8Paths)
     {
-        if (!m_ctx || !m_ui) return;
+        if (!m_ctx || !m_ui || utf8Paths.empty()) return;
         ContextScope scope(m_ctx);
-        m_ui->OnFileDropped(utf8Path);
+        m_ui->OnFilesDropped(utf8Paths);
     }
     /// The text field caret, in view coordinates (for the input method's candidate window).
     NSRect ImeRect() const { return NSMakeRect(m_imePos.x, m_imePos.y, 0, m_imeLineHeight); }
@@ -850,9 +850,13 @@ using scp::ContextScope;
 
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)info
 {
-    NSString* path = [self droppedPath:info];
-    if (!path || !owner) return NO;
-    owner->FileDropped(path.fileSystemRepresentation); // one instrument at a time
+    NSArray<NSURL*>* urls = [info.draggingPasteboard readObjectsForClasses:@[ [NSURL class] ]
+                                                                    options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+    if (urls.count == 0 || !owner) return NO;
+    std::vector<std::string> paths;
+    for (NSURL* url in urls)
+        if (const char* p = url.fileSystemRepresentation) paths.push_back(p);
+    owner->FilesDropped(paths);
     return YES;
 }
 

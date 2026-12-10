@@ -3,10 +3,13 @@
 // keyswitch, release) the page offers to look at one at a time. Exits with 1 on a failure.
 
 #include "key_map.h"
+#include "sfz_import.h"
 #include "sfz_sound.h"
 
 #include <sfizz.hpp>
 
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -149,6 +152,123 @@ void SoundChecks(const std::filesystem::path& dir)
     CHECK(FormatOpcodeValue(0.25f, release) == "0.25" && FormatOpcodeValue(1.23456f, release) == "1.235" && FormatOpcodeValue(0.0001f, release) == "0");
     CHECK(FormatOpcodeValue(1999.6f, Modules()[kFilter].params[0]) == "2000" && FormatOpcodeValue(50.0f, Modules()[kAmpEnv].params[4]) == "50");
     CHECK(ParseOpcodeValue("0.5", 1) == 0.5f && ParseOpcodeValue("x", 1) == 1.0f);
+
+    // a zone moved on the map: several opcodes at once; a key= taken out so lokey/hikey count
+    WriteFile(p, "<group> lovel=1 hivel=80\r\n"
+                 "<region> sample=*sine key=60 // a note\r\n"
+                 "<region> sample=*saw lokey=61 hikey=64 pitch_keycenter=62\r\n");
+    m = Load(synth, p);
+    CHECK(m.regions.size() == 2);
+    if (m.regions.size() == 2)
+    {
+        std::string content = ReadFile(p);
+        auto edits = SetOpcodesEdits(m, m.regions[0].regionBlock, {{"lokey", "55"}, {"hikey", "59"}, {"pitch_keycenter", "57"}, {"hivel", "100"}}, {"key"});
+        CHECK(ApplyTextEdits(content, edits, why));
+        CHECK(content.find("<region> sample=*sine lokey=55 hikey=59 pitch_keycenter=57 hivel=100 // a note\r\n") != std::string::npos);
+        WriteFile(p, content);
+        m = Load(synth, p);
+        CHECK(m.regions[0].loKey == 55 && m.regions[0].hiKey == 59 && m.regions[0].keyCenter == 57);
+        // values already there change in place, the rest of the line stays
+        content = ReadFile(p);
+        edits = SetOpcodesEdits(m, m.regions[1].regionBlock, {{"lokey", "60"}, {"hikey", "66"}, {"lovel", "20"}});
+        CHECK(edits.size() == 3);
+        CHECK(ApplyTextEdits(content, edits, why));
+        CHECK(content.find("<region> sample=*saw lokey=60 hikey=66 pitch_keycenter=62 lovel=20\r\n") != std::string::npos);
+        // a stale one spoils all of them
+        edits = SetOpcodesEdits(m, m.regions[1].regionBlock, {{"lokey", "1"}, {"hikey", "2"}});
+        CHECK(!ApplyTextEdits(content, edits, why));
+    }
+}
+
+void ImportChecks(const std::filesystem::path& dir)
+{
+    using namespace scp;
+    CHECK(NoteFromName("Piano_C4_mf") == 60 && NoteFromName("cello-F#2") == 42 && NoteFromName("Bb3") == 58 && NoteFromName("c-1") == 0);
+    CHECK(NoteFromName("E-Piano_A3") == 57 && NoteFromName("Gtr Ds3 rr1") == 51 && NoteFromName("C3", true) == 60);
+    CHECK(NoteFromName("C64") == -1 && NoteFromName("Bass_01") == -1 && NoteFromName("Kick") == -1 && NoteFromName("Deep3") == -1);
+    CHECK(IsAudioFile("a/b.WAV") && IsAudioFile("x.flac") && !IsAudioFile("x.sfz") && !IsAudioFile("wav"));
+
+    // short WAVs; one says it was recorded on A3 (57)
+    auto wav = [&](const std::string& name, int root) {
+        std::string d;
+        auto u32 = [&](uint32_t v) { for (int i = 0; i < 4; ++i) d += char((v >> (8 * i)) & 255); };
+        auto u16 = [&](uint16_t v) { d += char(v & 255); d += char(v >> 8); };
+        const uint32_t frames = 4800;
+        const uint32_t smplSize = root >= 0 ? 8 + 36 : 0;
+        d += "RIFF";
+        u32(4 + 24 + smplSize + 8 + frames * 2);
+        d += "WAVEfmt ";
+        u32(16);
+        u16(1); u16(1); u32(48000); u32(96000); u16(2); u16(16);
+        if (root >= 0)
+        {
+            d += "smpl";
+            u32(36);
+            u32(0); u32(0); u32(20833); u32(uint32_t(root)); u32(0); u32(0); u32(0); u32(0); u32(0);
+        }
+        d += "data";
+        u32(frames * 2);
+        for (uint32_t i = 0; i < frames; ++i) u16(uint16_t(int16_t(8000.0 * std::sin(double(i) * 0.05))));
+        const auto path = dir / "import" / name;
+        WriteFile(path, d);
+        return path.string();
+    };
+    std::filesystem::create_directories(dir / "import");
+    CHECK(WavRootNote(wav("plain.wav", -1)) == -1 && WavRootNote(wav("tagged.wav", 57)) == 57);
+
+    // notes and dynamics in the names, two rounds on C4 forte
+    ImportPlan plan = PlanImport({wav("Piano_C3_p.wav", -1), wav("Piano_C3_f.wav", -1), wav("Piano_C4_p.wav", -1), wav("Piano_C4_f.wav", -1),
+                                  wav("Piano_C4_f_rr2.wav", -1), wav("notes.txt", -1)});
+    CHECK(plan.samples.size() == 5 && plan.layers == 2 && plan.maxRounds == 2 && !plan.drumKit);
+    for (const auto& s : plan.samples)
+    {
+        if (s.stem == "Piano_C3_p") CHECK(s.root == 48 && s.lokey == 36 && s.hikey == 54 && s.lovel == 1 && s.hivel == 63);
+        if (s.stem == "Piano_C4_f") CHECK(s.root == 60 && s.lokey == 55 && s.hikey == 72 && s.lovel == 64 && s.hivel == 127 && s.round == 0 && s.rounds == 2);
+        if (s.stem == "Piano_C4_f_rr2") CHECK(s.round == 1 && s.from == ImportSample::From::Name);
+    }
+    // the other octave numbering moves them all up
+    plan.c3Is60 = true;
+    LayOut(plan);
+    CHECK(plan.samples[0].root == 60 || plan.samples[0].root == 72);
+    plan.c3Is60 = false;
+    LayOut(plan);
+
+    // the instrument: a folder with the .sfz and the samples, and sfizz plays it as planned
+    std::string error;
+    const std::string sfz = CreateInstrument(plan, (dir / "made").string(), "My: Piano?", true, error);
+    CHECK(!sfz.empty() && error.empty());
+    CHECK(std::filesystem::path(sfz).filename() == "My_ Piano_.sfz");
+    CHECK(std::filesystem::exists(std::filesystem::path(sfz).parent_path() / "samples" / "Piano_C4_f_rr2.wav"));
+    const std::string again = CreateInstrument(plan, (dir / "made").string(), "My: Piano?", true, error);
+    CHECK(std::filesystem::path(again).parent_path().filename() == "My_ Piano_ 2");
+    sfz::Sfizz synth;
+    synth.setSampleRate(48000);
+    ProgramMap m = Load(synth, sfz);
+    CHECK(m.regions.size() == 5);
+    for (const auto& r : m.regions)
+        if (r.sample.find("Piano_C4_f_rr2") != std::string::npos) CHECK(r.loKey == 55 && r.hiKey == 72 && r.keyCenter == 60 && r.sequencePosition == 2);
+
+    // no notes: a drum kit, one key each from C2; a snare in two layers shares its key
+    plan = PlanImport({wav("Kick.wav", -1), wav("Snare_v1.wav", -1), wav("Snare_v2.wav", -1), wav("HatClosed.wav", -1)});
+    CHECK(plan.drumKit);
+    for (const auto& s : plan.samples)
+    {
+        if (s.stem == "HatClosed") CHECK(s.root == 36 && s.lokey == 36 && s.hikey == 36 && s.lovel == 1 && s.hivel == 127);
+        if (s.stem == "Kick") CHECK(s.root == 37);
+        if (s.stem == "Snare_v1") CHECK(s.root == 38 && s.hivel == 63);
+        if (s.stem == "Snare_v2") CHECK(s.root == 38 && s.lovel == 64);
+    }
+    // the files' own notes, when they differ
+    plan = PlanImport({wav("one.wav", 57), wav("two.wav", 69)});
+    CHECK(!plan.drumKit && plan.samples.size() == 2 && plan.samples[0].root == 57 && plan.samples[0].from == ImportSample::From::File);
+    // all of them saying the same note says nothing
+    plan = PlanImport({wav("x1.wav", 60), wav("x2.wav", 60)});
+    CHECK(plan.drumKit);
+    // set by hand: kept through a new layout
+    plan.samples[0].root = 70;
+    plan.samples[0].from = ImportSample::From::User;
+    LayOut(plan);
+    CHECK(plan.samples[0].root == 70 && !plan.drumKit);
 }
 } // namespace
 
@@ -230,6 +350,7 @@ int main()
     CHECK(reported);
 
     SoundChecks(dir);
+    ImportChecks(dir);
 
     std::error_code ec;
     fs::remove_all(dir, ec);

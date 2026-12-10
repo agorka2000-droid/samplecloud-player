@@ -48,6 +48,48 @@ fs::path KnownFolder(REFKNOWNFOLDERID id)
 }
 } // namespace
 
+std::vector<std::string> PickAudioFiles(void* nativeParent, const std::string& title)
+{
+    const HRESULT coInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    std::vector<std::string> result;
+    IFileOpenDialog* dlg = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))))
+    {
+        const COMDLG_FILTERSPEC filters[] = {{L"Audio files (*.wav, *.aif, *.aiff, *.flac, *.ogg)", L"*.wav;*.aif;*.aiff;*.flac;*.ogg"},
+                                             {L"All files (*.*)", L"*.*"}};
+        dlg->SetFileTypes(UINT(std::size(filters)), filters);
+        dlg->SetTitle(Utf8ToWide(title).c_str());
+        DWORD opts = 0;
+        dlg->GetOptions(&opts);
+        dlg->SetOptions(opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT);
+        if (SUCCEEDED(dlg->Show(static_cast<HWND>(nativeParent))))
+        {
+            IShellItemArray* items = nullptr;
+            if (SUCCEEDED(dlg->GetResults(&items)))
+            {
+                DWORD n = 0;
+                items->GetCount(&n);
+                for (DWORD i = 0; i < n; ++i)
+                {
+                    IShellItem* item = nullptr;
+                    if (FAILED(items->GetItemAt(i, &item))) continue;
+                    PWSTR path = nullptr;
+                    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
+                    {
+                        result.push_back(WideToUtf8(path));
+                        CoTaskMemFree(path);
+                    }
+                    item->Release();
+                }
+                items->Release();
+            }
+        }
+        dlg->Release();
+    }
+    if (SUCCEEDED(coInit)) CoUninitialize();
+    return result;
+}
+
 std::optional<std::string> PickSfzFile(void* nativeParent, const std::string& initialUtf8Path)
 {
     // The host's UI thread is normally STA already; initialize COM only if it is not.

@@ -13,6 +13,10 @@ namespace scp::platform
 /// Native "open .sfz" dialog, modal to nativeParent (HWND / NSView* / X11 Window). Returns a UTF-8 path.
 std::optional<std::string> PickSfzFile(void* nativeParent, const std::string& initialUtf8Path);
 
+/// Native "open audio files" dialog (WAV, AIFF, FLAC, OGG), several at once, modal to nativeParent.
+/// Returns UTF-8 paths; empty if cancelled.
+std::vector<std::string> PickAudioFiles(void* nativeParent, const std::string& title);
+
 /// Native folder picker, modal to nativeParent. Returns a UTF-8 path.
 std::optional<std::string> PickFolder(void* nativeParent, const std::string& title, const std::string& initialUtf8Path);
 

@@ -9,6 +9,7 @@
 #include <array>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace scp
@@ -110,6 +111,13 @@ TextEdit RemoveOpcodeEdit(const ProgramMap& prog, int block, std::string_view ca
 /// Applies an edit to a file's content. False, with a reason, if the text is not what was read
 /// (the file changed, or the value is written with a $variable).
 bool ApplyTextEdit(std::string& content, const TextEdit& e, std::string& error);
+/// Several edits of one file, made against the text as it was read: all of them or none.
+bool ApplyTextEdits(std::string& content, const std::vector<TextEdit>& edits, std::string& error);
+/// Sets several opcodes in a block at once and takes others out (every one with that name).
+/// Values written there change in place; new ones go after the block's last opcode, so they count
+/// over what the block already says (a key= before them, say).
+std::vector<TextEdit> SetOpcodesEdits(const ProgramMap& prog, int block, const std::vector<std::pair<std::string, std::string>>& values,
+                                      const std::vector<std::string>& removes = {});
 
 /// A number as it is written into the file: no more digits than it needs.
 std::string FormatOpcodeValue(float v, const SoundParam& p);

@@ -86,6 +86,8 @@ set(SCP_SOURCES
     src/settings.h
     src/sfz_engine.cpp
     src/sfz_engine.h
+    src/sfz_import.cpp
+    src/sfz_import.h
     src/sfz_sound.cpp
     src/sfz_sound.h
     src/skin.cpp
@@ -196,7 +198,7 @@ if(SCP_BUILD_TESTS)
         set(SCP_CLAP_PATH "$<TARGET_FILE:SampleCloudPlayer_clap>")
     endif()
     # what the Mapping page reads from sfizz
-    add_executable(scp_mapping_test tools/scp_mapping_test.cpp src/key_map.cpp src/sfz_sound.cpp)
+    add_executable(scp_mapping_test tools/scp_mapping_test.cpp src/key_map.cpp src/sfz_sound.cpp src/sfz_import.cpp)
     target_include_directories(scp_mapping_test PRIVATE src)
     target_link_libraries(scp_mapping_test PRIVATE sfizz::sfizz)
     scp_set_warnings(scp_mapping_test)

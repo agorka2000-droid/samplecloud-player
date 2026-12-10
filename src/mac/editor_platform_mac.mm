@@ -57,6 +57,27 @@ std::optional<std::string> PickSfzFile(void* nativeParent, const std::string& in
     }
 }
 
+std::vector<std::string> PickAudioFiles(void* /*nativeParent*/, const std::string& title)
+{
+    @autoreleasepool
+    {
+        NSOpenPanel* panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = YES;
+        panel.canChooseDirectories = NO;
+        panel.allowsMultipleSelection = YES;
+        panel.allowedFileTypes = @[ @"wav", @"aif", @"aiff", @"flac", @"ogg" ];
+        panel.message = ToNs(title);
+        NSWindow* hostWindow = [NSApp keyWindow];
+        const NSModalResponse response = [panel runModal];
+        [hostWindow makeKeyWindow];
+        std::vector<std::string> result;
+        if (response != NSModalResponseOK) return result;
+        for (NSURL* url in panel.URLs)
+            if (const char* path = url.fileSystemRepresentation) result.push_back(path);
+        return result;
+    }
+}
+
 std::optional<std::string> PickFolder(void* nativeParent, const std::string& title, const std::string& initialUtf8Path)
 {
     @autoreleasepool

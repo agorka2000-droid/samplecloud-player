@@ -27,6 +27,8 @@ bool SetSettings(const Settings& s);
 /// Where downloads go: the setting, or the default library.
 std::string EffectiveLibraryRoot();
 std::string DefaultLibraryRoot();
+/// Where instruments made in the player go by default: "My Instruments" next to the default library.
+std::string MyInstrumentsFolder();
 /// Where the settings file is.
 std::string SettingsFilePath();
 

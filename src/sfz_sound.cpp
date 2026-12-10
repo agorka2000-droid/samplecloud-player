@@ -1,5 +1,6 @@
 #include "sfz_sound.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -217,31 +218,113 @@ size_t Offset(const std::string& s, int line, int column)
 bool IsBlank(char c) { return c == ' ' || c == '\t'; }
 } // namespace
 
-bool ApplyTextEdit(std::string& content, const TextEdit& e, std::string& error)
+bool ApplyTextEdit(std::string& content, const TextEdit& e, std::string& error) { return ApplyTextEdits(content, {e}, error); }
+
+bool ApplyTextEdits(std::string& content, const std::vector<TextEdit>& edits, std::string& error)
 {
-    size_t a = Offset(content, e.line, e.column);
-    size_t b = Offset(content, e.endLine, e.endColumn);
-    if (a == std::string::npos || b == std::string::npos || b < a)
+    // every range is found and checked in the text as it is, then they are applied from the end
+    // of the file back, so the ones before stay where they were
+    struct Range
     {
-        error = "The file has changed since it was read.";
-        return false;
-    }
-    if (content.compare(a, b - a, e.expect) != 0)
+        size_t a, b;
+        const TextEdit* e;
+    };
+    std::vector<Range> ranges;
+    for (const TextEdit& e : edits)
     {
-        const std::string there = content.substr(a, std::min<size_t>(b - a, 60));
-        error = there.find('$') != std::string::npos ? "It is written with a $variable there; change it in the text editor."
-                                                     : "The file has changed since it was read.";
-        return false;
+        if (e.file.empty()) continue;
+        size_t a = Offset(content, e.line, e.column);
+        size_t b = Offset(content, e.endLine, e.endColumn);
+        if (a == std::string::npos || b == std::string::npos || b < a)
+        {
+            error = "The file has changed since it was read.";
+            return false;
+        }
+        if (content.compare(a, b - a, e.expect) != 0)
+        {
+            const std::string there = content.substr(a, std::min<size_t>(b - a, 60));
+            error = there.find('$') != std::string::npos ? "It is written with a $variable there; change it in the text editor."
+                                                         : "The file has changed since it was read.";
+            return false;
+        }
+        if (e.eatSpace)
+        {
+            if (a > 0 && IsBlank(content[a - 1]))
+                while (a > 0 && IsBlank(content[a - 1])) --a;
+            else
+                while (b < content.size() && IsBlank(content[b])) ++b;
+        }
+        ranges.push_back({a, b, &e});
     }
-    if (e.eatSpace)
-    {
-        if (a > 0 && IsBlank(content[a - 1]))
-            while (a > 0 && IsBlank(content[a - 1])) --a;
-        else
-            while (b < content.size() && IsBlank(content[b])) ++b;
-    }
-    content.replace(a, b - a, e.text);
+    // an insertion that a removal's blanks swallowed goes just before the removed text
+    for (Range& ins : ranges)
+        if (ins.a == ins.b)
+            for (const Range& r : ranges)
+                if (r.b > r.a && ins.a > r.a && ins.a < r.b) ins.a = ins.b = r.a;
+    std::sort(ranges.begin(), ranges.end(), [](const Range& x, const Range& y) { return x.a != y.a ? x.a > y.a : (x.b - x.a) > (y.b - y.a); });
+    for (size_t i = 1; i < ranges.size(); ++i)
+        if (ranges[i].b > ranges[i - 1].a && ranges[i].b > ranges[i].a && ranges[i - 1].b > ranges[i - 1].a)
+        {
+            error = "Two changes to the same text.";
+            return false;
+        }
+    for (const Range& r : ranges) content.replace(r.a, r.b - r.a, r.e->text);
     return true;
+}
+
+std::vector<TextEdit> SetOpcodesEdits(const ProgramMap& prog, int block, const std::vector<std::pair<std::string, std::string>>& values,
+                                      const std::vector<std::string>& removes)
+{
+    std::vector<TextEdit> edits;
+    if (block < 0 || block >= int(prog.blocks.size())) return edits;
+    const auto& b = prog.blocks[size_t(block)];
+    for (const auto& name : removes)
+        for (size_t i = 0; i < b.opcodes.size(); ++i)
+            if (CanonicalOpcode(b.opcodes[i].name) == name)
+            {
+                // every one of them, not just the last
+                const auto& op = b.opcodes[i];
+                TextEdit e;
+                e.file = op.file.empty() ? b.file : op.file;
+                e.line = op.line;
+                e.column = op.column;
+                e.endLine = op.valueEndLine;
+                e.endColumn = op.valueEndColumn;
+                e.expect = op.name + "=" + op.value;
+                e.eatSpace = true;
+                edits.push_back(std::move(e));
+            }
+    // the new ones go after the block's last opcode that stays, so they count over what is there
+    int anchorLine = b.endLine, anchorColumn = b.endColumn;
+    for (const auto& op : b.opcodes)
+    {
+        if (!op.file.empty()) continue;
+        if (std::find(removes.begin(), removes.end(), CanonicalOpcode(op.name)) != removes.end()) continue;
+        anchorLine = op.valueEndLine;
+        anchorColumn = op.valueEndColumn;
+    }
+    std::string added;
+    for (const auto& [name, value] : values)
+    {
+        const int i = FindInBlock(b, name);
+        if (i >= 0)
+        {
+            TextEdit e = SetOpcodeEdit(prog, block, name, value);
+            if (e.expect != value) edits.push_back(std::move(e));
+        }
+        else
+            added += " " + name + "=" + value;
+    }
+    if (!added.empty())
+    {
+        TextEdit e;
+        e.file = b.file;
+        e.line = e.endLine = anchorLine;
+        e.column = e.endColumn = anchorColumn;
+        e.text = added;
+        edits.push_back(std::move(e));
+    }
+    return edits;
 }
 
 std::string FormatOpcodeValue(float v, const SoundParam& p)
