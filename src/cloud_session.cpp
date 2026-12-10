@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -164,7 +165,10 @@ CloudSession::~CloudSession()
 {
     m_cancelSignIn = true;
     m_cancelInstall = true;
+    m_cancelFetch = true;
     m_stopping = true;
+    m_sampleFetchJobs.Stop();
+    m_sampleSearchJobs.Stop();
     m_genJobs.Stop();
     m_genPollJobs.Stop();
     m_genModelJobs.Stop();
@@ -1008,6 +1012,201 @@ std::optional<std::pair<std::string, std::string>> CloudSession::TakeLoad()
     auto r = std::move(m_load);
     m_load.reset();
     return r;
+}
+
+// --- sounds for a new instrument ------------------------------------------------------------
+
+void CloudSession::SearchSamples(const std::string& query, bool oneShots, bool more)
+{
+    std::string cursor;
+    const std::string key = query + (oneShots ? "\n1" : "\n0");
+    Update([&](View& v) {
+        if (more) cursor = v.sampleCursor;
+        v.sampleQuery = key;
+        v.sampleSearching = true;
+        v.sampleError.clear();
+    });
+    m_sampleSearchJobs.Post([this, query, oneShots, more, cursor, key] {
+        sc::AssetQuery q;
+        q.q = query;
+        q.kind = "sample";
+        if (oneShots) q.sampleType = "one_shot";
+        q.sort = query.empty() ? "popular" : "";
+        q.limit = 50;
+        q.cursor = cursor;
+        auto page = m_client->SearchAssets(q);
+        Update([&](View& v) {
+            if (v.sampleQuery != key) return; // a newer search is on its way
+            v.sampleSearching = false;
+            v.sampleSearched = true;
+            if (!page)
+            {
+                v.sampleError = Friendly(page.error());
+                return;
+            }
+            if (!more) v.sampleResults.clear();
+            for (auto& a : page->items) v.sampleResults.push_back(std::move(a));
+            v.sampleHasMore = page->hasMore;
+            v.sampleCursor = page->nextCursor;
+            v.sampleTotal = page->total ? *page->total : -1;
+        });
+    });
+}
+
+int CloudSession::DetectedPitch(const sc::Asset& a)
+{
+    // sample.cloud's analysis, when it is sure; never for drums, whose "pitch" is not a note
+    for (const auto& i : a.instruments)
+        if (i.rfind("drums", 0) == 0 || i.rfind("percussion", 0) == 0) return -1;
+    const auto f = a.raw.find("features");
+    if (f == a.raw.end() || !f->is_object()) return -1;
+    const auto midi = f->find("pitch_midi"), conf = f->find("pitch_confidence");
+    if (midi == f->end() || !midi->is_number() || conf == f->end() || !conf->is_number() || conf->get<double>() < 0.9) return -1;
+    const long n = std::lround(midi->get<double>());
+    return n >= 0 && n <= 127 ? int(n) : -1;
+}
+
+std::string CloudSession::CreditOf(const sc::Asset& a)
+{
+    if (!a.attribution.empty()) return CommentText(a.attribution);
+    std::string c = a.title;
+    if (!a.author.empty()) c += " by " + a.author;
+    if (a.license && !a.license->title.empty()) c += " (" + a.license->title + ")";
+    c += ", sample.cloud";
+    return CommentText(c);
+}
+
+void CloudSession::FetchSamples(std::vector<SampleRequest> items, bool acceptTerms)
+{
+    if (items.empty()) return;
+    m_cancelFetch = false;
+    Update([&](View& v) {
+        v.samplesFetching = true;
+        v.samplesDone = 0;
+        v.samplesTotal = int(items.size());
+        v.samplesMessage.clear();
+        v.samplesFailed = false;
+        v.sampleTermsNeeded = false;
+    });
+    m_sampleFetchJobs.Post([this, items = std::move(items), acceptTerms] {
+        std::vector<FetchedSample> got;
+        std::string failure;
+        sc::LocalLibrary library(sc::PathFromUtf8(EffectiveLibraryRoot()), m_client->ApiBase());
+        std::vector<sc::Generation> generations;
+        Update([&](View& v) { generations = v.generations; });
+        for (size_t i = 0; i < items.size() && !m_cancelFetch && !m_stopping; ++i)
+        {
+            const SampleRequest& it = items[i];
+            if (it.generation)
+            {
+                // a generated sound: its WAV next to the .sfz the Generate page writes
+                std::optional<sc::Generation> gen;
+                for (const auto& g : generations)
+                    if (g.id == it.id) gen = g;
+                if (!gen)
+                {
+                    failure = it.title + " is no longer on sample.cloud";
+                    continue;
+                }
+                const auto wav = std::filesystem::path(GenerationSfz(*gen)).replace_extension(".wav");
+                std::error_code ec;
+                if (!std::filesystem::exists(wav, ec))
+                {
+                    std::filesystem::create_directories(wav.parent_path(), ec);
+                    auto r = m_client->DownloadGenerationAudio(*gen, wav, &m_cancelFetch);
+                    if (!r)
+                    {
+                        HandleSignedOutError(r.error());
+                        failure = it.title + ": " + Friendly(r.error());
+                        continue;
+                    }
+                }
+                got.push_back({sc::PathToUtf8(wav), it.title, it.credit, it.pitch});
+            }
+            else
+            {
+                const auto target = sc::Target::Asset(it.id);
+                auto acquired = m_client->Acquire(target, acceptTerms);
+                if (!acquired)
+                {
+                    const sc::Error& e = acquired.error();
+                    if (e.Is("terms_not_accepted"))
+                    {
+                        // ask, then start again with all of them (what is on disk is not fetched again)
+                        std::lock_guard<std::mutex> lock(m_mutex);
+                        m_fetchAfterTerms = items;
+                        m_view.samplesFetching = false;
+                        m_view.sampleTermsNeeded = true;
+                        m_view.sampleTermsUrl = sc::TermsUrl(e).empty() ? "https://sample.cloud/terms" : sc::TermsUrl(e);
+                        return;
+                    }
+                    HandleSignedOutError(e);
+                    failure = it.title + ": " + Friendly(e);
+                    if (e.kind == sc::Error::Kind::NotSignedIn) break;
+                    continue;
+                }
+                sc::DownloadOptions opt;
+                opt.cancel = &m_cancelFetch;
+                auto installed = m_client->Install(target, library, opt);
+                if (!installed || installed->MainFile().empty())
+                {
+                    if (!installed) HandleSignedOutError(installed.error());
+                    failure = it.title + ": " + (installed ? std::string("no audio file in it") : Friendly(installed.error()));
+                    continue;
+                }
+                got.push_back({sc::PathToUtf8(installed->MainFile()), it.title, it.credit, it.pitch});
+            }
+            Update([&](View& v) { v.samplesDone = int(i + 1); });
+        }
+        const bool cancelled = m_cancelFetch.load();
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_view.samplesFetching = false;
+            m_view.samplesFailed = !failure.empty();
+            m_view.samplesMessage = cancelled ? std::string() : failure;
+            if (m_view.libraryLoaded) m_view.libraryLoaded = false; // it may have gained items
+            if (!cancelled)
+                for (auto& g : got) m_fetched.push_back(std::move(g));
+        }
+        if (!cancelled && !got.empty() && m_requestMainThread) m_requestMainThread();
+    });
+}
+
+void CloudSession::AcceptSampleTerms()
+{
+    std::vector<SampleRequest> items;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        items = std::move(m_fetchAfterTerms);
+        m_fetchAfterTerms.clear();
+        m_view.sampleTermsNeeded = false;
+    }
+    FetchSamples(std::move(items), true);
+}
+
+void CloudSession::DeclineSampleTerms()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_fetchAfterTerms.clear();
+    m_view.sampleTermsNeeded = false;
+}
+
+void CloudSession::CancelFetchSamples() { m_cancelFetch = true; }
+
+void CloudSession::ClearSamplesMessage()
+{
+    Update([](View& v) {
+        v.samplesMessage.clear();
+        v.samplesFailed = false;
+    });
+}
+
+std::vector<CloudSession::FetchedSample> CloudSession::TakeFetchedSamples()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<FetchedSample> out = std::move(m_fetched);
+    m_fetched.clear();
+    return out;
 }
 
 } // namespace scp

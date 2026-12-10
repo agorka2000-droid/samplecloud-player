@@ -126,6 +126,11 @@ private:
     /// Adds audio files (and the ones in dropped folders) to the new instrument, opening it.
     void StartImport(const std::vector<std::string>& utf8Paths);
     void StartImportEmpty();
+    /// Sounds from sample.cloud for the new instrument: the picker, what is being fetched, and
+    /// taking the fetched ones in.
+    void DrawCloudSamplesPicker();
+    void DrawImportCloudStatus();
+    void TakeCloudSamples();
     /// Create: writes the instrument on a thread of its own; FinishCreate loads it when it is done.
     void StartCreate();
     void FinishCreate();
@@ -292,6 +297,15 @@ private:
     std::string m_importError;
     int m_importSelected = -1;
     int m_importScrollTo = -1; ///< picked on the preview: the list shows it
+    struct ImportName
+    {
+        std::string title, credit;
+        int pitch = -1;
+    };
+    std::map<std::string, ImportName> m_importNames; ///< sounds from sample.cloud, by their path
+    bool m_cloudPickOpen = false, m_cloudPickGenerated = false, m_cloudPickOneShots = true;
+    char m_cloudPickQuery[128] = {};
+    std::map<std::string, CloudSession::SampleRequest> m_cloudPicked; ///< by id
     bool m_importPick = false, m_importFolderPick = false;
     struct ImportJob;
     std::unique_ptr<ImportJob> m_importJob;

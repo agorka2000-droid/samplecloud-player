@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -135,6 +136,26 @@ int NoteFromName(const std::string& stem, bool c3Is60)
     return found;
 }
 
+int PitchClassFromName(const std::string& stem)
+{
+    // the last word that is a note name alone: "Piano Eb", "Bass_F#"; capital, so "a" is no A
+    int found = -1;
+    size_t i = 0;
+    while (i < stem.size())
+    {
+        size_t j = i;
+        while (j < stem.size() && stem[j] != ' ' && stem[j] != '_' && stem[j] != '-' && stem[j] != '.') ++j;
+        const std::string w = stem.substr(i, j - i);
+        if (!w.empty() && w.size() <= 2 && w[0] >= 'A' && w[0] <= 'G' && (w.size() == 1 || w[1] == '#' || w[1] == 'b'))
+        {
+            static const int semis[7] = {9, 11, 0, 2, 4, 5, 7};
+            found = (semis[w[0] - 'A'] + (w.size() == 2 ? (w[1] == '#' ? 1 : -1) : 0) + 12) % 12;
+        }
+        i = j + 1;
+    }
+    return found;
+}
+
 int FileRootNote(const std::string& utf8Path)
 {
     std::ifstream f(FsPath(utf8Path), std::ios::binary);
@@ -206,15 +227,37 @@ void LayOut(ImportPlan& plan)
 {
     auto& ss = plan.samples;
     // the note: set by hand, else from the name (again: the numbering may have changed), else
-    // from the file
+    // a detected pitch, else the file's. A note name without an octave ("Piano Eb") picks the
+    // octave of the detected or the file's note, else the one from middle C; it counts alone only
+    // if every sample left without a note has one, so a stray capital in a drum's name does not.
+    auto hintOf = [&](const ImportSample& s) { return s.pitchHint >= 0 ? s.pitchHint : (plan.useFileRoots ? s.fileRoot : -1); };
+    bool classesAlone = true;
+    for (const auto& s : ss)
+        if (s.from != ImportSample::From::User && NoteFromName(s.stem, plan.c3Is60) < 0 && hintOf(s) < 0 && PitchClassFromName(s.stem) < 0)
+            classesAlone = false;
     for (auto& s : ss)
     {
         if (s.from == ImportSample::From::User) continue;
-        const int n = NoteFromName(s.stem, plan.c3Is60);
+        const int n = NoteFromName(s.stem, plan.c3Is60), pc = PitchClassFromName(s.stem), hint = hintOf(s);
         if (n >= 0)
         {
             s.root = n;
             s.from = ImportSample::From::Name;
+        }
+        else if (pc >= 0 && (hint >= 0 || classesAlone))
+        {
+            // the note of that name nearest the hint (or middle C)
+            const int near = hint >= 0 ? hint : 66;
+            int best = pc;
+            for (int k = pc; k <= 127; k += 12)
+                if (std::abs(k - near) < std::abs(best - near)) best = k;
+            s.root = best;
+            s.from = ImportSample::From::Name;
+        }
+        else if (s.pitchHint >= 0)
+        {
+            s.root = s.pitchHint;
+            s.from = ImportSample::From::Detected;
         }
         else if (plan.useFileRoots && s.fileRoot >= 0)
         {
@@ -340,6 +383,16 @@ std::string ImportSfzText(const ImportPlan& plan, const std::vector<std::string>
 {
     std::string t = "// " + name + "\n// Made with SampleCloud Player from " + std::to_string(plan.samples.size()) +
                     (plan.samples.size() == 1 ? " sample" : " samples") + ".\n\n";
+    // who made the samples, where their licenses ask for it (or say it)
+    std::vector<std::string> credits;
+    for (const auto& s : plan.samples)
+        if (!s.credit.empty() && std::find(credits.begin(), credits.end(), s.credit) == credits.end()) credits.push_back(s.credit);
+    if (!credits.empty())
+    {
+        t += "// Samples:\n";
+        for (const auto& c : credits) t += "//   " + c + "\n";
+        t += "\n";
+    }
     t += plan.drumKit ? "<global> loop_mode=one_shot ampeg_release=0.05\n" : "<global> ampeg_release=0.3\n";
     // a group per velocity layer, softest first
     std::map<std::pair<int, std::string>, std::vector<size_t>> layers; // (rank, marking)
@@ -416,8 +469,8 @@ std::string CreateInstrument(const ImportPlan& plan, const std::string& parentUt
         {
             fs::create_directories(folder / "samples", ec);
             // the same file name from two folders: the second one numbered
-            std::string file = src.filename().u8string();
-            const std::string stem = src.stem().u8string(), ext = src.extension().u8string();
+            const std::string stem = SafeFileName(s.stem), ext = src.extension().u8string();
+            std::string file = stem + ext;
             for (int n = 2; taken.count(Lower(file)); ++n) file = stem + " " + std::to_string(n) + ext;
             taken.insert(Lower(file));
             fs::copy_file(src, folder / "samples" / FsPath(file), fs::copy_options::overwrite_existing, ec);

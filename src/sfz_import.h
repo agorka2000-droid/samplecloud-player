@@ -16,6 +16,9 @@ bool IsAudioFile(const std::string& utf8Path);
 /// The note a file name names: "Piano_C4_mf", "cello-F#2", "Bb3", "c-1" (c4 = 60, or c3 = 60 with
 /// c3Is60). -1 if none.
 int NoteFromName(const std::string& stem, bool c3Is60 = false);
+/// A note name without an octave as a word of the name ("Piano Eb", "Bass_F#"): 0 = C .. 11 = B;
+/// -1 if none.
+int PitchClassFromName(const std::string& stem);
 /// The note a file says it was recorded on (a WAV's "smpl" chunk, an AIFF's "INST"); -1 if it
 /// says nothing.
 int FileRootNote(const std::string& utf8Path);
@@ -26,12 +29,15 @@ struct ImportSample
     {
         Name,  ///< the file name
         File,  ///< the file's sampler data
+        Detected, ///< the pitch sample.cloud found in it
         Order, ///< none of them: one key each, in name order
         User,  ///< set by hand
     };
     std::string path;    ///< UTF-8
     std::string stem;    ///< file name without the extension
     int fileRoot = -1;   ///< from the file
+    int pitchHint = -1;  ///< a pitch found by listening (sample.cloud's analysis); -1 if none
+    std::string credit;  ///< who made it, for the .sfz's header; empty if nothing to say
     int root = -1;
     From from = From::Order;
     std::string dynamic; ///< what made its velocity layer ("mf", "v3"); empty if none

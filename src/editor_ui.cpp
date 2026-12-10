@@ -173,6 +173,13 @@ EditorUi::EditorUi(PlayerPlugin& plugin, void* nativeWindow) : m_plugin(plugin),
             if (std::strcmp(tab, "mapping-samples") == 0) m_mapView = 1;
             if (std::strcmp(tab, "mapping-structure") == 0) m_mapView = 2;
             if (std::strcmp(tab, "mapping-sound") == 0) m_mapSoundTab = true;
+            if (std::strcmp(tab, "mapping-new") == 0) StartImportEmpty();
+            if (std::strcmp(tab, "mapping-cloud") == 0)
+            {
+                StartImportEmpty();
+                m_cloudPickOpen = true;
+                if (const char* q = std::getenv("SCP_EDITOR_QUERY")) std::snprintf(m_cloudPickQuery, sizeof m_cloudPickQuery, "%s", q);
+            }
         }
     }
     if (const char* theme = std::getenv("SCP_EDITOR_THEME")) UseTheme(theme);
@@ -387,6 +394,7 @@ void EditorUi::ApplyThemeColors()
 void EditorUi::RunDeferredActions()
 {
     if (m_importJob && m_importJob->finished) FinishCreate();
+    TakeCloudSamples();
     if (!m_openUrl.empty())
     {
         platform::OpenUrl(m_openUrl.c_str());
@@ -4978,6 +4986,7 @@ const char* ImportFromText(ImportSample::From f)
     {
     case ImportSample::From::Name: return "name";
     case ImportSample::From::File: return "file";
+    case ImportSample::From::Detected: return "pitch";
     case ImportSample::From::User: return "you";
     default: return "guessed";
     }
@@ -5069,8 +5078,9 @@ void EditorUi::StartImport(const std::vector<std::string>& utf8Paths)
     if (all.empty()) return;
     if (!m_importOpen)
     {
-        // named after the samples' folder
-        const std::string folder = FileNameOf(ParentFolder(all.front()));
+        // named after the samples' folder (sounds from sample.cloud: after the first one)
+        const auto named = m_importNames.find(all.front());
+        const std::string folder = named != m_importNames.end() ? named->second.title : FileNameOf(ParentFolder(all.front()));
         std::snprintf(m_importName, sizeof m_importName, "%s", folder.empty() ? "New instrument" : folder.c_str());
         m_importSelected = -1;
         m_importError.clear();
@@ -5079,12 +5089,21 @@ void EditorUi::StartImport(const std::vector<std::string>& utf8Paths)
     const bool c3 = m_importOpen && m_import.c3Is60;
     m_import = PlanImport(all, c3);
     for (auto& s : m_import.samples)
+    {
+        // sounds from sample.cloud: their names (the files are named by id), credits and pitch
+        if (const auto it = m_importNames.find(s.path); it != m_importNames.end())
+        {
+            if (!it->second.title.empty()) s.stem = it->second.title;
+            s.credit = it->second.credit;
+            s.pitchHint = it->second.pitch;
+        }
         if (const auto it = byHand.find(s.path); it != byHand.end())
         {
             s.root = it->second;
             s.from = ImportSample::From::User;
         }
-    if (!byHand.empty()) LayOut(m_import);
+    }
+    LayOut(m_import);
     m_importOpen = true;
     m_tab = Tab::Mapping;
     m_devMappingPage = true; // shown for this, even if the setting is off
@@ -5155,8 +5174,9 @@ void EditorUi::StartImportEmpty()
         m_importError.clear();
         m_importCopy = true;
         m_importOpen = true;
+        m_importNames.clear();
     }
-    m_importPick = true;
+    m_tab = Tab::Mapping;
 }
 
 void EditorUi::DrawImport()
@@ -5169,10 +5189,11 @@ void EditorUi::DrawImport()
     // --- the title and the buttons ---
     {
         const char* kAdd = "Add samples...";
+        const char* kCloud = "From sample.cloud...";
         const char* kCancel = "Cancel";
         const char* kCreate = "Create";
-        const float buttonsW = ImGui::CalcTextSize(kAdd).x + ImGui::CalcTextSize(kCancel).x + ImGui::CalcTextSize(kCreate).x + st.FramePadding.x * 6 +
-                               st.ItemSpacing.x * 2;
+        const float buttonsW = ImGui::CalcTextSize(kAdd).x + ImGui::CalcTextSize(kCloud).x + ImGui::CalcTextSize(kCancel).x +
+                               ImGui::CalcTextSize(kCreate).x + st.FramePadding.x * 8 + st.ItemSpacing.x * 3;
         const bool busy = m_importJob != nullptr;
         ImGui::PushFont(m_fontTitle);
         ImGui::AlignTextToFramePadding();
@@ -5181,8 +5202,11 @@ void EditorUi::DrawImport()
         ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - buttonsW));
         ImGui::BeginDisabled(busy);
         if (Button(kAdd)) m_importPick = true;
-        ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Pick more audio files, or drop them (or a folder of them) on the window.");
+        ImGui::SameLine();
+        if (Button(kCloud)) m_cloudPickOpen = true;
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Search sample.cloud's sounds, or use the ones you generated.");
+        ImGui::EndDisabled();
         ImGui::SameLine();
         if (Button(kCancel))
         {
@@ -5197,6 +5221,8 @@ void EditorUi::DrawImport()
         ImGui::EndDisabled();
     }
 
+    DrawImportCloudStatus();
+    DrawCloudSamplesPicker();
     if (m_importJob)
     {
         const size_t done = m_importJob->done, total = std::max<size_t>(1, m_importJob->total);
@@ -5268,7 +5294,16 @@ void EditorUi::DrawImport()
     ImGui::SameLine();
     ImGui::BeginChild("##ilist", ImVec2(0, bodyH), ImGuiChildFlags_Borders);
     if (plan.samples.empty())
-        ImGui::TextWrapped("Drop audio files here (WAV, AIFF, FLAC, OGG), or a folder of them, or pick them with Add samples.");
+    {
+        ImGui::TextWrapped("Drop audio files here (WAV, AIFF, FLAC, OGG), or a folder of them, or:");
+        ImGui::Spacing();
+        if (AccentButton("Pick files on this computer...")) m_importPick = true;
+        ImGui::Spacing();
+        if (AccentButton("Find sounds on sample.cloud...")) m_cloudPickOpen = true;
+        ImGui::PushFont(m_fontSmall);
+        ImGui::TextDisabled("Thousands of free one-shots: instruments, drums, effects. Or the sounds you generated.");
+        ImGui::PopFont();
+    }
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_BordersInnerH;
     int removeAt = -1;
     if (!plan.samples.empty() && ImGui::BeginTable("##isamples", 7, flags, ImGui::GetContentRegionAvail()))
@@ -5370,6 +5405,294 @@ void EditorUi::DrawImport()
         relayout = true;
     }
     if (relayout) LayOut(plan);
+}
+
+void EditorUi::TakeCloudSamples()
+{
+    CloudSession* cloud = m_plugin.CloudIfStarted();
+    if (!cloud) return;
+    auto fetched = cloud->TakeFetchedSamples();
+    if (fetched.empty()) return;
+    std::vector<std::string> paths;
+    for (auto& f : fetched)
+    {
+        m_importNames[f.path] = {f.title, f.credit, f.pitch};
+        paths.push_back(f.path);
+    }
+    StartImport(paths);
+}
+
+void EditorUi::DrawImportCloudStatus()
+{
+    // fetching sounds picked on sample.cloud, what failed, the terms to accept first
+    CloudSession* cloud = m_plugin.CloudIfStarted();
+    if (!cloud) return;
+    cloud->Read([&](const CloudSession::View& v) {
+        if (v.samplesFetching)
+        {
+            const std::string t = "Getting the sounds from sample.cloud: " + std::to_string(v.samplesDone) + " of " + std::to_string(v.samplesTotal);
+            const float cancelW = ImGui::CalcTextSize("Stop").x + ImGui::GetStyle().FramePadding.x * 2;
+            ImGui::ProgressBar(v.samplesTotal > 0 ? float(v.samplesDone) / float(v.samplesTotal) : 0.0f,
+                               ImVec2(ImGui::GetContentRegionAvail().x - cancelW - ImGui::GetStyle().ItemSpacing.x, 0), t.c_str());
+            ImGui::SameLine();
+            if (Button("Stop##fetch")) m_actions.push_back([cloud] { cloud->CancelFetchSamples(); });
+        }
+        else if (v.sampleTermsNeeded)
+        {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("To get sounds from sample.cloud, accept its terms of use first.");
+            ImGui::SameLine();
+            if (SmallButton("Read them")) m_openUrl = v.sampleTermsUrl;
+            ImGui::SameLine();
+            if (SmallButton("Accept and get them")) m_actions.push_back([cloud] { cloud->AcceptSampleTerms(); });
+            ImGui::SameLine();
+            if (SmallButton("No##terms")) m_actions.push_back([cloud] { cloud->DeclineSampleTerms(); });
+        }
+        else if (!v.samplesMessage.empty())
+        {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(ColV(v.samplesFailed ? Th().error : Th().textDim), "%s", v.samplesMessage.c_str());
+            ImGui::SameLine();
+            if (SmallButton("OK##samplesMessage")) m_actions.push_back([cloud] { cloud->ClearSamplesMessage(); });
+        }
+    });
+}
+
+void EditorUi::DrawCloudSamplesPicker()
+{
+    const char* kTitle = "Sounds from sample.cloud";
+    if (m_cloudPickOpen)
+    {
+        m_cloudPickOpen = false;
+        ImGui::OpenPopup(kTitle);
+    }
+    const ImVec2 vp = ImGui::GetMainViewport()->Size;
+    ImGui::SetNextWindowSize(ImVec2(std::min(vp.x - 40 * m_scale, 820 * m_scale), std::min(vp.y - 40 * m_scale, 640 * m_scale)), ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal(kTitle, nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
+    CloudSession* cloud = &m_plugin.Cloud();
+    const float s = m_scale;
+    cloud->Read([&](const CloudSession::View& v) {
+        const bool signedIn = v.account == CloudSession::Account::SignedIn;
+
+        // where from: the catalog, or what the user generated
+        if (!m_cloudPickGenerated ? AccentButton("Catalog") : Button("Catalog")) m_cloudPickGenerated = false;
+        ImGui::SameLine(0, 2 * s);
+        if (m_cloudPickGenerated ? AccentButton("My generated sounds") : Button("My generated sounds")) m_cloudPickGenerated = true;
+
+        const float footH = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y + 4 * s;
+        auto pickedRow = [&](const std::string& id, const CloudSession::SampleRequest& req) {
+            bool on = m_cloudPicked.count(id) > 0;
+            if (ImGui::Checkbox(("##pick" + id).c_str(), &on))
+            {
+                if (on)
+                    m_cloudPicked[id] = req;
+                else
+                    m_cloudPicked.erase(id);
+            }
+        };
+
+        if (!m_cloudPickGenerated)
+        {
+            // the search: text, one-shots or loops too; the first one on opening (the most played)
+            const std::string key = std::string(m_cloudPickQuery) + (m_cloudPickOneShots ? "\n1" : "\n0");
+            bool search = !v.sampleSearched && !v.sampleSearching && v.sampleQuery.empty();
+            ImGui::SameLine(0, 18 * s);
+            ImGui::SetNextItemWidth(std::max(120.0f * s, ImGui::GetContentRegionAvail().x - 260 * s));
+            if (ImGui::InputTextWithHint("##q", "Piano, strings, kick, pad...", m_cloudPickQuery, sizeof m_cloudPickQuery,
+                                         ImGuiInputTextFlags_EnterReturnsTrue))
+                search = true;
+            ImGui::SameLine();
+            if (Button("Search")) search = true;
+            ImGui::SameLine();
+            if (ImGui::Checkbox("One-shots only", &m_cloudPickOneShots)) search = true;
+            if (search)
+            {
+                const std::string q = m_cloudPickQuery;
+                const bool oneShots = m_cloudPickOneShots;
+                m_actions.push_back([cloud, q, oneShots] { cloud->SearchSamples(q, oneShots, false); });
+            }
+            ImGui::PushFont(m_fontSmall);
+            if (!v.sampleError.empty())
+                ImGui::TextColored(ColV(Th().error), "%s", v.sampleError.c_str());
+            else if (v.sampleSearching && v.sampleResults.empty())
+                ImGui::TextDisabled("Searching...");
+            else if (v.sampleTotal >= 0)
+                ImGui::TextDisabled("%lld sounds. Notes come from the names or the pitch sample.cloud heard in them; drums get a key each.",
+                                    static_cast<long long>(v.sampleTotal));
+            else
+                ImGui::TextDisabled(" ");
+            ImGui::PopFont();
+            (void)key;
+
+            const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_BordersInnerH;
+            if (ImGui::BeginTable("##cloudsamples", 5, flags, ImVec2(0, ImGui::GetContentRegionAvail().y - footH)))
+            {
+                ImGui::TableSetupScrollFreeze(0, 1);
+                ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFrameHeight());
+                ImGui::TableSetupColumn("Sound", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn("Note");
+                ImGui::TableSetupColumn("Length");
+                ImGui::TableSetupColumn("From", ImGuiTableColumnFlags_WidthStretch, 0.6f);
+                ImGui::TableHeadersRow();
+                for (const auto& a : v.sampleResults)
+                {
+                    ImGui::TableNextRow();
+                    ImGui::PushID(a.id.c_str());
+                    const int pitch = CloudSession::DetectedPitch(a);
+                    ImGui::TableNextColumn();
+                    pickedRow(a.id, {a.id, false, a.title, CloudSession::CreditOf(a), pitch});
+                    ImGui::TableNextColumn();
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted(a.title.c_str());
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+                    {
+                        std::string tip = a.title;
+                        if (!a.author.empty()) tip += "\nby " + a.author;
+                        if (a.license) tip += "\n" + a.license->title + (a.license->attributionRequired ? " (credit the author)" : "");
+                        if (!a.instruments.empty()) tip += "\n" + a.instruments.front();
+                        ImGui::SetTooltip("%s", tip.c_str());
+                    }
+                    ImGui::TableNextColumn();
+                    ImGui::AlignTextToFramePadding();
+                    if (pitch >= 0)
+                        ImGui::TextUnformatted(NoteName(pitch).c_str());
+                    else
+                        ImGui::TextDisabled("-");
+                    ImGui::TableNextColumn();
+                    ImGui::AlignTextToFramePadding();
+                    if (a.durationMs > 0) ImGui::TextDisabled("%.1f s", double(a.durationMs) / 1000.0);
+                    ImGui::TableNextColumn();
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextDisabled("%s", a.pack ? a.pack->title.c_str() : a.author.c_str());
+                    ImGui::PopID();
+                }
+                if (v.sampleHasMore)
+                {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TableNextColumn();
+                    ImGui::BeginDisabled(v.sampleSearching);
+                    if (SmallButton("More"))
+                    {
+                        const std::string q = m_cloudPickQuery;
+                        const bool oneShots = m_cloudPickOneShots;
+                        m_actions.push_back([cloud, q, oneShots] { cloud->SearchSamples(q, oneShots, true); });
+                    }
+                    ImGui::EndDisabled();
+                }
+                ImGui::EndTable();
+            }
+        }
+        else
+        {
+            // the user's generations that are done
+            if (signedIn && !v.genListLoaded && !v.genListLoading) m_actions.push_back([cloud] { cloud->LoadGenerations(); });
+            ImGui::PushFont(m_fontSmall);
+            ImGui::TextDisabled(signedIn ? "Sounds you made on the Generate page. They play at C4 unless their name has a note."
+                                         : "Sign in to see the sounds you generated.");
+            ImGui::PopFont();
+            const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_BordersInnerH;
+            if (ImGui::BeginTable("##cloudgens", 3, flags, ImVec2(0, ImGui::GetContentRegionAvail().y - footH)))
+            {
+                ImGui::TableSetupScrollFreeze(0, 1);
+                ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFrameHeight());
+                ImGui::TableSetupColumn("Prompt", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn("Length");
+                ImGui::TableHeadersRow();
+                int shown = 0;
+                for (const auto& g : v.generations)
+                {
+                    if (!g.Done()) continue;
+                    ++shown;
+                    ImGui::TableNextRow();
+                    ImGui::PushID(g.id.c_str());
+                    std::string title = g.prompt.substr(0, 48);
+                    if (title.empty()) title = g.id;
+                    ImGui::TableNextColumn();
+                    pickedRow(g.id, {g.id, true, title, std::string(), -1});
+                    ImGui::TableNextColumn();
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted(g.prompt.c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::AlignTextToFramePadding();
+                    if (g.durationMs > 0) ImGui::TextDisabled("%.1f s", double(g.durationMs) / 1000.0);
+                    ImGui::PopID();
+                }
+                ImGui::EndTable();
+                if (signedIn && v.genListLoaded && shown == 0) ImGui::TextDisabled("None yet.");
+            }
+        }
+
+        // what is picked, and adding it
+        ImGui::Separator();
+        ImGui::AlignTextToFramePadding();
+        if (v.account == CloudSession::Account::SigningIn)
+        {
+            // the code to confirm, the browser opened once for it
+            if (!v.userCode.empty() && v.verificationUrl != m_openedVerificationUrl)
+            {
+                m_openedVerificationUrl = v.verificationUrl;
+                const std::string url = v.verificationUrl;
+                m_actions.push_back([url] { platform::OpenUrl(url.c_str()); });
+            }
+            if (v.userCode.empty())
+                ImGui::TextDisabled("Starting sign-in...");
+            else
+            {
+                ImGui::TextUnformatted("Confirm this code in your browser:");
+                ImGui::SameLine();
+                ImGui::TextColored(ColV(Th().accentText), "%s", v.userCode.c_str());
+                ImGui::SameLine();
+                if (SmallButton("Copy code")) ImGui::SetClipboardText(v.userCode.c_str());
+            }
+            ImGui::SameLine();
+            if (SmallButton("Cancel sign-in")) m_actions.push_back([cloud] { cloud->CancelSignIn(); });
+        }
+        else
+        {
+            if (m_cloudPicked.empty())
+                ImGui::TextDisabled("Tick the sounds to put in the instrument.");
+            else
+            {
+                ImGui::Text("%d picked", int(m_cloudPicked.size()));
+                ImGui::SameLine();
+                if (SmallButton("Clear")) m_cloudPicked.clear();
+            }
+            if (!m_cloudPickGenerated && !v.sampleResults.empty())
+            {
+                ImGui::SameLine();
+                if (SmallButton("Tick all shown"))
+                    for (const auto& a : v.sampleResults)
+                        m_cloudPicked[a.id] = {a.id, false, a.title, CloudSession::CreditOf(a), CloudSession::DetectedPitch(a)};
+            }
+        }
+        const char* kAdd = signedIn ? "Add to the instrument" : "Sign in to add them";
+        const float w = ImGui::CalcTextSize(kAdd).x + ImGui::CalcTextSize("Close").x + ImGui::GetStyle().FramePadding.x * 4 + ImGui::GetStyle().ItemSpacing.x;
+        ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - w));
+        if (!signedIn)
+        {
+            ImGui::BeginDisabled(v.account == CloudSession::Account::Checking || v.account == CloudSession::Account::SigningIn);
+            if (AccentButton(kAdd)) m_actions.push_back([cloud] { cloud->SignIn(); });
+            ImGui::EndDisabled();
+        }
+        else
+        {
+            ImGui::BeginDisabled(m_cloudPicked.empty() || v.samplesFetching);
+            if (AccentButton(kAdd))
+            {
+                std::vector<CloudSession::SampleRequest> items;
+                for (const auto& [id, req] : m_cloudPicked) items.push_back(req);
+                m_cloudPicked.clear();
+                m_actions.push_back([cloud, items] { cloud->FetchSamples(items); });
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndDisabled();
+        }
+        ImGui::SameLine();
+        if (Button("Close")) ImGui::CloseCurrentPopup();
+    });
+    ImGui::EndPopup();
 }
 
 void EditorUi::DrawImportPreview(float height)

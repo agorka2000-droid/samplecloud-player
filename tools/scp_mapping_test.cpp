@@ -277,6 +277,30 @@ void ImportChecks(const std::filesystem::path& dir)
         if (s.stem == "Snare_v1") CHECK(s.root == 38 && s.hivel == 63);
         if (s.stem == "Snare_v2") CHECK(s.root == 38 && s.lovel == 64);
     }
+    // sample.cloud's: note names without an octave, placed by the pitch heard in them
+    CHECK(PitchClassFromName("Piano Eb") == 3 && PitchClassFromName("Bass_F#") == 6 && PitchClassFromName("a kick") == -1 &&
+          PitchClassFromName("Snare B 2") == 11 && PitchClassFromName("Beat") == -1);
+    plan = PlanImport({wav("Piano B.wav", -1), wav("Piano Eb.wav", -1), wav("Pad.wav", -1)});
+    for (auto& s : plan.samples)
+    {
+        if (s.stem == "Piano B") s.pitchHint = 71;
+        if (s.stem == "Piano Eb") s.pitchHint = 50; // heard an octave below its name's: D3, so Eb3
+        if (s.stem == "Pad") s.pitchHint = 57;
+        s.credit = s.stem == "Pad" ? "Pad by someone (CC BY 4.0)" : "";
+    }
+    LayOut(plan);
+    for (const auto& s : plan.samples)
+    {
+        if (s.stem == "Piano B") CHECK(s.root == 71 && s.from == ImportSample::From::Name);
+        if (s.stem == "Piano Eb") CHECK(s.root == 51 && s.from == ImportSample::From::Name);
+        if (s.stem == "Pad") CHECK(s.root == 57 && s.from == ImportSample::From::Detected);
+    }
+    CHECK(ImportSfzText(plan, {}, "x").find("// Samples:\n//   Pad by someone (CC BY 4.0)\n") != std::string::npos);
+    // without a hint they count only if every sample has one
+    plan = PlanImport({wav("Keys C.wav", -1), wav("Keys G.wav", -1)});
+    CHECK(!plan.drumKit && plan.samples[0].root == 60 && plan.samples[1].root == 67);
+    plan = PlanImport({wav("Snare B.wav", -1), wav("Kick.wav", -1)});
+    CHECK(plan.drumKit);
     // the files' own notes, when they differ
     plan = PlanImport({wav("one.wav", 57), wav("two.wav", 69)});
     CHECK(!plan.drumKit && plan.samples.size() == 2 && plan.samples[0].root == 57 && plan.samples[0].from == ImportSample::From::File);

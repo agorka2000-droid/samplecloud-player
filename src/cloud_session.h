@@ -103,6 +103,24 @@ public:
         int depth = 0;
     };
 
+    /// A sound to fetch for a new instrument: a catalog sample or one of the user's generations.
+    struct SampleRequest
+    {
+        std::string id;          ///< "ast_..." or "gen_..."
+        bool generation = false;
+        std::string title;       ///< its name in the instrument
+        std::string credit;      ///< for the .sfz's header
+        int pitch = -1;          ///< the note heard in it; -1 if none
+    };
+    /// A fetched one, on this computer.
+    struct FetchedSample
+    {
+        std::string path; ///< UTF-8
+        std::string title;
+        std::string credit;
+        int pitch = -1;
+    };
+
     struct ProgramChoice
     {
         std::string path; ///< UTF-8
@@ -183,6 +201,22 @@ public:
         bool genNeedsScope = false;
         std::string genFetchingId; ///< the generation whose audio is downloading to be loaded
         std::map<std::string, std::string> genFiles; ///< generation id -> its .sfz on this computer (UTF-8)
+
+        // samples for a new instrument (a search of their own, apart from Browse's)
+        std::string sampleQuery; ///< of the search shown (or running): text, a line break, 1 for one-shots
+        bool sampleSearching = false;
+        bool sampleSearched = false;
+        std::vector<samplecloud::Asset> sampleResults;
+        bool sampleHasMore = false;
+        std::string sampleCursor;
+        int64_t sampleTotal = -1;
+        std::string sampleError;
+        bool samplesFetching = false;
+        int samplesDone = 0, samplesTotal = 0;
+        std::string samplesMessage; ///< what could not be fetched
+        bool samplesFailed = false;
+        bool sampleTermsNeeded = false;
+        std::string sampleTermsUrl;
     };
 
     /// requestMainThread: asks the host for a main-thread callback (clap_host::request_callback);
@@ -233,6 +267,22 @@ public:
     /// make no sense in a sampler (loops, for one).
     static constexpr const char* kGenerationPurpose = "sfz-player";
 
+    // --- sounds for a new instrument ---------------------------------------------------------
+    /// Catalog samples (one-shots, or loops too), into View::sample*.
+    void SearchSamples(const std::string& query, bool oneShots, bool more);
+    /// Gets them into the library (or downloads the generations) for TakeFetchedSamples.
+    void FetchSamples(std::vector<SampleRequest> items, bool acceptTerms = false);
+    void AcceptSampleTerms();
+    void DeclineSampleTerms();
+    void CancelFetchSamples();
+    void ClearSamplesMessage();
+    /// Main thread: the samples fetched since the last call.
+    std::vector<FetchedSample> TakeFetchedSamples();
+    /// The note sample.cloud heard in a sample, if it is sure and it is not a drum; else -1.
+    static int DetectedPitch(const samplecloud::Asset& a);
+    /// Who made it, as one line: its attribution, else title, author and license.
+    static std::string CreditOf(const samplecloud::Asset& a);
+
     static std::string AssetPageUrl(const std::string& assetId);
     static std::string LibraryRoot();
 
@@ -256,11 +306,15 @@ private:
 
     std::atomic<bool> m_cancelSignIn{false};
     std::atomic<bool> m_cancelInstall{false};
+    std::atomic<bool> m_cancelFetch{false};
+    std::vector<FetchedSample> m_fetched;           ///< guarded by m_mutex
+    std::vector<SampleRequest> m_fetchAfterTerms;   ///< guarded by m_mutex
     std::atomic<bool> m_stopping{false};
     bool m_polling = false; ///< a poll loop runs (guarded by m_mutex)
 
     // Last members: destroyed (stopped and joined) first.
-    LatestJobThread m_accountJobs, m_searchJobs, m_libraryJobs, m_installJobs, m_infoJobs, m_genModelJobs, m_genPollJobs;
+    LatestJobThread m_accountJobs, m_searchJobs, m_libraryJobs, m_installJobs, m_infoJobs, m_genModelJobs, m_genPollJobs, m_sampleSearchJobs;
+    JobQueue m_sampleFetchJobs;
     JobQueue m_genJobs;
 };
 
