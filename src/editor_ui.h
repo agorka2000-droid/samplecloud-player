@@ -5,6 +5,7 @@
 #include "cloud_session.h"
 #include "local_scan.h"
 #include "sfz_engine.h"
+#include "sfz_sound.h"
 
 #include <clap/clap.h>
 
@@ -103,6 +104,17 @@ private:
     void DrawZoneDetails(const SfzEngine::Info& info);
     /// The zones of the chosen layer as a table (the Mapping page's Samples view).
     void DrawSampleList(const SfzEngine::Info& info);
+    /// The program's global > master > group > region tree, with what each block sets: amp
+    /// envelope, filter, ... (the Mapping page's Structure view).
+    void DrawStructure(const SfzEngine::Info& info);
+    /// The selected zone's envelopes, filter and amplifier as sliders, written into the block of
+    /// the chosen level (the Mapping page's Sound tab).
+    void DrawSound(const SfzEngine::Info& info);
+    /// A vertical slider for one opcode. True when a drag ends with the value changed (in v).
+    bool SoundSlider(const char* id, const SoundParam& p, float& v, float lo, float hi, ImVec2 size, uint32_t rgb, bool own);
+    /// Changes the .sfz on disk and loads the program again; the change can be undone.
+    void EditSfz(const SfzEngine::Info& info, const TextEdit& e, const std::string& what, int block, const std::string& opcode, float value, bool removed);
+    void UndoSfzEdit(const SfzEngine::Info& info);
     /// Loads the program again when its .sfz (or an included file) changes on disk.
     void WatchProgramFiles(const SfzEngine::Info& info);
     void DrawDisk(const CloudSession::View& v, float bottomH);
@@ -215,7 +227,36 @@ private:
     int m_mapReloads = 0;
     std::string m_openInEditor; ///< opened in a text editor after the frame
     bool m_reloadOnChange = true;
-    bool m_mapSamplesView = false; ///< the list instead of the map
+    int m_mapView = 0; ///< 0 the map, 1 the list of samples, 2 the structure
+    bool m_mapSoundTab = false; ///< the right side shows the Sound tab, not the zone's details
+    int m_mapEditLevel = kGroup; ///< the level (scp::Level) the Sound tab writes to
+    std::vector<TreeNode> m_mapTree;
+    std::vector<int> m_mapRegionNode; ///< per region: its node in m_mapTree
+    std::map<int, int> m_mapGroupOrdinalByBlock; ///< group block (-1: none) -> its color's number
+    struct MapPending
+    {
+        int block = -1;
+        std::string opcode;
+        float value = 0;
+        bool removed = false;
+    };
+    std::vector<MapPending> m_mapPending; ///< written, shown until the program has loaded again
+    struct MapUndo
+    {
+        std::string file, before, after, what;
+    };
+    std::vector<MapUndo> m_mapUndo;
+    /// For the block the Sound tab writes to: how many of its zones set an opcode themselves.
+    const ProgramMap* m_mapOverridesProgram = nullptr;
+    int m_mapOverridesBlock = -1;
+    std::map<std::string, int> m_mapOverrides;
+    std::string m_mapUndoPath; ///< the program the undo steps belong to
+    bool m_mapRevealNode = false; ///< the Structure view opens the selected block's branch once
+    std::string m_mapTypeIn; ///< the opcode whose value is being typed in
+    char m_mapTypeBuf[32] = {};
+    unsigned m_sliderDragId = 0; ///< the slider being dragged, its value
+    float m_sliderDragValue = 0, m_sliderDragNorm = 0;
+    bool m_sliderMoved = false;
     char m_mapFilter[128] = {};
     bool m_mapOnlyMissing = false;
     bool m_mapScrollToRow = false; ///< bring the selected zone's row into view once

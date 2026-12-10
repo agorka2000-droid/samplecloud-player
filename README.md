@@ -70,7 +70,10 @@ for everyone who wants to connect their own.
   retuned neighbours, keyswitches, and per-key tooltips.
 - **A Mapping page** (turn it on in the settings): every zone by key and velocity, one round robin,
   random slice or keyswitch at a time, and the opcodes of a zone with the header and line each
-  comes from. It opens the .sfz in your text editor and loads it again when you save.
+  comes from. A Structure view shows the global > master > group > zone tree and which block sets
+  the amp envelope, the filter and the rest; the Sound tab has them as sliders, says where each
+  value comes from, and writes a change into the block you pick (with undo), leaving the rest of
+  the file as it was. It opens the .sfz in your text editor and loads it again when you save.
 - **Ten looks**, from a clean dark theme to 70s, 80s and 90s hardware-inspired panels and
   skeuomorphic ones with wood cheeks and glass screens.
 - Built on [sfizz](https://github.com/sfztools/sfizz) (maintained here as a

@@ -1,6 +1,6 @@
 // scp_test_host: loads the built SampleCloud Player .clap like a DAW would, without a DAW.
 //
-//   scp_test_host <plugin.clap> [--sfz file.sfz] [--out render.wav] [--gui seconds [--screenshot gui.bmp]]
+//   scp_test_host <plugin.clap> [--sfz file.sfz] [--out render.wav] [--gui seconds [--screenshot gui.bmp] [--gui-size WxH]]
 //
 // Without --sfz it writes a small test instrument (a decaying sine, one region) next to the WAV.
 // It loads the SFZ through the plugin's CLAP state (like a saved project), renders a few notes
@@ -111,6 +111,7 @@ void Check(bool ok, const char* what)
 
 int g_flushRequests = 0, g_dirtyMarks = 0, g_rescans = 0;
 std::atomic<bool> g_callbackRequested{false}; // clap_host::request_callback, served in the GUI loop
+uint32_t g_guiWidth = 0, g_guiHeight = 0;     // --gui-size WxH; 0 = the editor's own
 
 const clap_host_params kHostParams = {
     [](const clap_host_t*, clap_param_rescan_flags) { ++g_rescans; },
@@ -358,6 +359,12 @@ void RunGui(const clap_plugin* plugin, double seconds, const fs::path& screensho
     uint32_t w = 0, h = 0;
     gui->get_size(plugin, &w, &h);
     Check(w > 0 && h > 0, "gui.get_size");
+    // --gui-size: another size, for screenshots of what the default one cuts off
+    if (g_guiWidth > 0 && g_guiHeight > 0 && gui->set_size(plugin, g_guiWidth, g_guiHeight))
+    {
+        w = g_guiWidth;
+        h = g_guiHeight;
+    }
 
     WNDCLASSW wc{};
     wc.lpfnWndProc = DefWindowProcW;
@@ -463,6 +470,11 @@ void RunGui(const clap_plugin* plugin, double seconds, const fs::path& screensho
     uint32_t w = 0, h = 0;
     gui->get_size(plugin, &w, &h);
     Check(w > 0 && h > 0, "gui.get_size");
+    if (g_guiWidth > 0 && g_guiHeight > 0 && gui->set_size(plugin, g_guiWidth, g_guiHeight))
+    {
+        w = g_guiWidth;
+        h = g_guiHeight;
+    }
 
     Display* d = XOpenDisplay(nullptr);
     Check(d != nullptr, "X display for --gui (DISPLAY; xvfb-run on a headless machine)");
@@ -577,7 +589,7 @@ int main(int argcRaw, char** argvRaw)
     auto argv = [&](int i) { return args[size_t(i)].c_str(); };
     if (argc < 2)
     {
-        std::printf("usage: scp_test_host <plugin.clap> [--sfz file.sfz] [--out render.wav] [--gui seconds [--screenshot gui.bmp]]\n");
+        std::printf("usage: scp_test_host <plugin.clap> [--sfz file.sfz] [--out render.wav] [--gui seconds [--screenshot gui.bmp] [--gui-size WxH]]\n");
         return 2;
     }
     const fs::path clapPath = fs::u8path(argv(1));
@@ -591,6 +603,14 @@ int main(int argcRaw, char** argvRaw)
         else if (a == "--out" && i + 1 < argc) outPath = fs::u8path(argv(++i));
         else if (a == "--gui" && i + 1 < argc) guiSeconds = std::atof(argv(++i));
         else if (a == "--screenshot" && i + 1 < argc) screenshot = fs::u8path(argv(++i));
+        else if (a == "--gui-size" && i + 1 < argc)
+        {
+            // WxH
+            char* end = nullptr;
+            const char* s = argv(++i);
+            g_guiWidth = uint32_t(std::strtoul(s, &end, 10));
+            g_guiHeight = end && *end == 'x' ? uint32_t(std::strtoul(end + 1, nullptr, 10)) : 0;
+        }
     }
     outPath = fs::absolute(outPath);
     if (sfzPath.empty()) sfzPath = WriteTestInstrument(outPath.parent_path() / "scp_test_instrument");

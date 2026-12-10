@@ -23,6 +23,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <functional>
+#include <set>
+#include <sstream>
 #include <filesystem>
 #include <initializer_list>
 #include <optional>
@@ -142,10 +146,14 @@ EditorUi::EditorUi(PlayerPlugin& plugin, void* nativeWindow) : m_plugin(plugin),
             m_cloudMode = CloudMode::Generate;
         }
         if (std::strcmp(tab, "settings") == 0) m_tab = Tab::Settings;
-        if (std::strcmp(tab, "mapping") == 0)
+        if (std::strncmp(tab, "mapping", 7) == 0)
         {
+            // mapping, mapping-samples, mapping-structure, mapping-sound
             m_tab = Tab::Mapping;
             m_devMappingPage = true;
+            if (std::strcmp(tab, "mapping-samples") == 0) m_mapView = 1;
+            if (std::strcmp(tab, "mapping-structure") == 0) m_mapView = 2;
+            if (std::strcmp(tab, "mapping-sound") == 0) m_mapSoundTab = true;
         }
     }
     if (const char* theme = std::getenv("SCP_EDITOR_THEME")) UseTheme(theme);
@@ -3549,13 +3557,27 @@ void EditorUi::DrawMapping()
         m_mapProgram = info.program;
         m_mapAxes = prog ? AnalyzeLayers(prog->regions) : LayerAxes{};
         m_mapGroupOrdinal.clear();
+        m_mapGroupOrdinalByBlock.clear();
         if (prog)
         {
-            std::map<int, int> ordinals;
-            for (const auto& r : prog->regions) ordinals.emplace(r.groupBlock, int(ordinals.size()));
-            for (const auto& r : prog->regions) m_mapGroupOrdinal.push_back(ordinals[r.groupBlock]);
+            for (const auto& r : prog->regions) m_mapGroupOrdinalByBlock.emplace(r.groupBlock, int(m_mapGroupOrdinalByBlock.size()));
+            for (const auto& r : prog->regions) m_mapGroupOrdinal.push_back(m_mapGroupOrdinalByBlock[r.groupBlock]);
         }
+        m_mapTree = prog ? BuildTree(*prog) : std::vector<TreeNode>{};
+        m_mapRegionNode.assign(prog ? prog->regions.size() : 0, -1);
+        for (size_t i = 0; i < m_mapTree.size(); ++i)
+            if (m_mapTree[i].region >= 0) m_mapRegionNode[size_t(m_mapTree[i].region)] = int(i);
+        m_mapPending.clear();
+        m_mapOverridesProgram = nullptr;
+        m_mapOverridesBlock = -1;
         if (!prog || prog->regions.size() != before) m_mapSelected = -1;
+        if (const char* zone = std::getenv("SCP_EDITOR_ZONE"); zone && prog && before == 0)
+        {
+            // for screenshots: a zone selected, and the level the Sound tab writes to
+            m_mapSelected = std::clamp(std::atoi(zone), 0, int(prog->regions.size()) - 1);
+            if (const char* lv = std::getenv("SCP_EDITOR_LEVEL")) m_mapEditLevel = std::clamp(std::atoi(lv), 0, int(kLevelCount) - 1);
+            m_mapRevealNode = true;
+        }
         if (m_mapChoice.round >= m_mapAxes.roundRobins) m_mapChoice.round = -1;
         if (m_mapChoice.random >= int(m_mapAxes.randoms.size())) m_mapChoice.random = -1;
         if (m_mapChoice.articulation >= int(m_mapAxes.articulations.size())) m_mapChoice.articulation = -1;
@@ -3567,9 +3589,13 @@ void EditorUi::DrawMapping()
         const char* kOpen = "Open in text editor";
         const char* kShow = "Show in folder";
         const char* kReload = "Reload when saved";
+        const char* kUndo = "Undo";
+        if (!m_mapUndo.empty() && m_mapUndoPath != info.path) m_mapUndo.clear();
+        const bool undo = !m_mapUndo.empty();
         const float buttonsW = info.path.empty() ? 0.0f
                                                  : ImGui::CalcTextSize(kOpen).x + ImGui::CalcTextSize(kShow).x + ImGui::CalcTextSize(kReload).x +
-                                                       ImGui::GetFrameHeight() + st.FramePadding.x * 4 + st.ItemSpacing.x * 3 + st.ItemInnerSpacing.x;
+                                                       ImGui::GetFrameHeight() + st.FramePadding.x * 4 + st.ItemSpacing.x * 3 + st.ItemInnerSpacing.x +
+                                                       (undo ? ImGui::CalcTextSize(kUndo).x + st.FramePadding.x * 2 + st.ItemSpacing.x : 0.0f);
         ImGui::PushFont(m_fontTitle);
         ImGui::AlignTextToFramePadding();
         const std::string name = info.path.empty() ? std::string("No instrument loaded") : FileNameOf(info.path);
@@ -3579,6 +3605,17 @@ void EditorUi::DrawMapping()
         {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", info.path.c_str());
             ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - buttonsW));
+            if (undo)
+            {
+                const bool busy = info.status == SfzEngine::Status::Loading;
+                ImGui::BeginDisabled(busy);
+                if (Button(kUndo) || (!busy && !ImGui::GetIO().WantTextInput && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z)))
+                    UndoSfzEdit(info);
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !m_mapUndo.empty())
+                    ImGui::SetTooltip("Undo: %s (Ctrl+Z)", m_mapUndo.back().what.c_str());
+                ImGui::SameLine();
+            }
             if (AccentButton(kOpen)) m_openInEditor = info.path;
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
                 ImGui::SetTooltip("Opens the .sfz in your text editor. Save it there and the instrument loads again.");
@@ -3653,15 +3690,24 @@ void EditorUi::DrawMapping()
             ImGui::PopID();
         };
         ImGui::PushID("view");
-        if (!m_mapSamplesView ? AccentButton("Map") : Button("Map")) m_mapSamplesView = false;
+        if (m_mapView == 0 ? AccentButton("Map") : Button("Map")) m_mapView = 0;
         ImGui::SameLine(0, 2 * m_scale);
-        if (m_mapSamplesView ? AccentButton("Samples") : Button("Samples"))
+        if (m_mapView == 1 ? AccentButton("Samples") : Button("Samples"))
         {
-            if (!m_mapSamplesView) m_mapScrollToRow = true;
-            m_mapSamplesView = true;
+            if (m_mapView != 1) m_mapScrollToRow = true;
+            m_mapView = 1;
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
             ImGui::SetTooltip("Every zone of the chosen layer as a list: sample, keys, velocities, round. Sort by a column, filter by name.");
+        ImGui::SameLine(0, 2 * m_scale);
+        if (m_mapView == 2 ? AccentButton("Structure") : Button("Structure"))
+        {
+            if (m_mapView != 2) m_mapRevealNode = true;
+            m_mapView = 2;
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+            ImGui::SetTooltip("The program's tree: global > master > group > zone, and which of them set the amp envelope, the filter, ...\n"
+                              "Click a row to change its values on the Sound tab.");
         ImGui::PopID();
         bool first = false;
         auto legend = [&](const char* text, const char* tip) {
@@ -3671,20 +3717,21 @@ void EditorUi::DrawMapping()
             ImGui::TextDisabled("%s", text);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
         };
-        if (axes.roundRobins > 1)
+        const bool layers = m_mapView != 2; // the structure is the same in every layer
+        if (layers && axes.roundRobins > 1)
         {
             legend("Round robin", "Zones on the same keys and velocities that take turns: each note plays the next one (seq_length, seq_position).\n"
                                   "Pick a round to see what plays on that note. All shows them stacked; x4 marks four zones in one place.");
             choice("rr", axes.roundRobins, m_mapChoice.round, [](int i) { return std::to_string(i + 1); },
                    [](int i) { return "Round " + std::to_string(i + 1) + ": the zones that play on note " + std::to_string(i + 1) + " of the cycle"; });
         }
-        if (!axes.randoms.empty())
+        if (layers && !axes.randoms.empty())
         {
             legend("Random", "Zones that sound for part of the notes, chosen at random (lorand, hirand). Pick a slice to see one of them.");
             choice("rand", int(axes.randoms.size()), m_mapChoice.random, [](int i) { return std::to_string(i + 1); },
                    [&](int i) { return "Random " + FormatRand(axes.randoms[size_t(i)].first) + " - " + FormatRand(axes.randoms[size_t(i)].second); });
         }
-        if (!axes.articulations.empty())
+        if (layers && !axes.articulations.empty())
         {
             legend("Articulation", "Keyswitches (sw_last): a key outside the playing range picks which zones play.");
             ImGui::SameLine();
@@ -3704,7 +3751,7 @@ void EditorUi::DrawMapping()
                 ImGui::EndCombo();
             }
         }
-        if (axes.releases)
+        if (layers && axes.releases)
         {
             legend("Trigger", "Release zones (trigger=release) sound when a key is let go; they are shown on their own.");
             int v = m_mapChoice.releases ? 0 : -1;
@@ -3719,11 +3766,14 @@ void EditorUi::DrawMapping()
     }
 
     // --- the zone map on the left, the details on the right ---
-    const float detailW = std::clamp(ImGui::GetContentRegionAvail().x * 0.36f, 260.0f * m_scale, 440.0f * m_scale);
+    const float detailW = m_mapSoundTab ? std::clamp(ImGui::GetContentRegionAvail().x * 0.42f, 330.0f * m_scale, 520.0f * m_scale)
+                                        : std::clamp(ImGui::GetContentRegionAvail().x * 0.36f, 260.0f * m_scale, 440.0f * m_scale);
     const float bodyH = ImGui::GetContentRegionAvail().y;
     ImGui::BeginChild("##map", ImVec2(ImGui::GetContentRegionAvail().x - detailW - st.ItemSpacing.x, bodyH), ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    if (m_mapSamplesView)
+    if (m_mapView == 2)
+        DrawStructure(info);
+    else if (m_mapView == 1)
         DrawSampleList(info);
     else
         DrawZoneMap(info);
@@ -3732,7 +3782,21 @@ void EditorUi::DrawMapping()
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12 * m_scale, 8 * m_scale));
     ImGui::BeginChild("##detail", ImVec2(0, bodyH), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleVar();
-    DrawZoneDetails(info);
+    if (prog)
+    {
+        ImGui::PushID("tab");
+        if (!m_mapSoundTab ? AccentButton("Zone") : Button("Zone")) m_mapSoundTab = false;
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("The selected zone: its sample, where it plays, every opcode it is built from.");
+        ImGui::SameLine(0, 2 * m_scale);
+        if (m_mapSoundTab ? AccentButton("Sound") : Button("Sound")) m_mapSoundTab = true;
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+            ImGui::SetTooltip("Envelopes, filter and volume as sliders: see where each value is set, and change it in the block you pick.");
+        ImGui::PopID();
+    }
+    if (m_mapSoundTab && prog)
+        DrawSound(info);
+    else
+        DrawZoneDetails(info);
     ImGui::EndChild();
 }
 
@@ -4269,7 +4333,7 @@ void EditorUi::DrawSampleList(const SfzEngine::Info& info)
             if (ImGui::Selectable(name.c_str(), i == m_mapSelected, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick))
             {
                 m_mapSelected = i;
-                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) m_mapSamplesView = false; // show it on the map
+                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) m_mapView = 0; // show it on the map
             }
             if (lost) ImGui::PopStyleColor();
             if (row == m_mapScrollRow)
@@ -4304,6 +4368,846 @@ void EditorUi::DrawSampleList(const SfzEngine::Info& info)
         }
     }
     ImGui::EndTable();
+}
+
+namespace
+{
+/// A module's hue, the same in the Structure view's columns and on the Sound tab.
+uint32_t ModuleColor(int m)
+{
+    static const uint32_t colors[kModuleCount] = {0x5CC08A, 0x4C9BE8, 0x9C7FE0, 0xE8A23C, 0x4CC4C4, 0x7FB8F0, 0xD9667A, 0xC9B84A, 0xE07E4C};
+    return colors[size_t(std::clamp(m, 0, int(kModuleCount) - 1))];
+}
+
+/// A slider's position (0..1) for a value, and back: times and frequencies on a log scale.
+float ParamNorm(const SoundParam& p, float v, float lo, float hi)
+{
+    constexpr float k = 0.01f; // seconds: 0 at the bottom, 10 ms a tenth of the way up
+    switch (p.scale)
+    {
+    case SoundScale::Time: return std::log1p(std::max(v, 0.0f) / k) / std::log1p(hi / k);
+    case SoundScale::Frequency: return std::log(std::clamp(v, lo, hi) / lo) / std::log(hi / lo);
+    default: return hi > lo ? (v - lo) / (hi - lo) : 0.0f;
+    }
+}
+
+float ParamFromNorm(const SoundParam& p, float t, float lo, float hi)
+{
+    constexpr float k = 0.01f;
+    t = std::clamp(t, 0.0f, 1.0f);
+    switch (p.scale)
+    {
+    case SoundScale::Time: return k * std::expm1(t * std::log1p(hi / k));
+    case SoundScale::Frequency: return lo * std::pow(hi / lo, t);
+    default: return lo + t * (hi - lo);
+    }
+}
+
+/// A value as it reads above its slider.
+std::string ParamText(const SoundParam& p, float v)
+{
+    char buf[32];
+    const std::string_view unit = p.unit;
+    if (p.scale == SoundScale::Time)
+    {
+        if (v < 0.0005f) return "0";
+        if (v < 1.0f)
+            std::snprintf(buf, sizeof buf, "%.0f ms", double(v) * 1000);
+        else
+            std::snprintf(buf, sizeof buf, "%.2f s", double(v));
+    }
+    else if (p.scale == SoundScale::Frequency)
+    {
+        if (v <= 0) return "off";
+        if (v >= 1000)
+            std::snprintf(buf, sizeof buf, "%.1fk", double(v) / 1000);
+        else
+            std::snprintf(buf, sizeof buf, "%.0f", double(v));
+    }
+    else if (unit == "%")
+        std::snprintf(buf, sizeof buf, "%.0f%%", double(v));
+    else if (unit == "dB")
+        std::snprintf(buf, sizeof buf, "%.1f", double(v));
+    else
+        std::snprintf(buf, sizeof buf, "%.0f", double(v));
+    return buf;
+}
+
+std::string ParamTextWithUnit(const SoundParam& p, float v)
+{
+    std::string t = ParamText(p, v);
+    if (p.scale == SoundScale::Frequency && v > 0) t += " Hz";
+    else if (p.scale == SoundScale::Linear && *p.unit && std::string_view(p.unit) != "%") t += std::string(" ") + p.unit;
+    return t;
+}
+
+bool ReadWholeFile(const std::string& utf8, std::string& out)
+{
+    std::ifstream f(FsPath(utf8), std::ios::binary);
+    if (!f) return false;
+    std::ostringstream s;
+    s << f.rdbuf();
+    out = s.str();
+    return true;
+}
+
+bool WriteWholeFile(const std::string& utf8, const std::string& data)
+{
+    std::ofstream f(FsPath(utf8), std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write(data.data(), std::streamsize(data.size()));
+    return bool(f);
+}
+
+/// The node at a level on the way up from a node; -1 if there is none.
+int NodeAt(const std::vector<TreeNode>& tree, int node, int level)
+{
+    while (node >= 0 && node < int(tree.size()) && tree[size_t(node)].level != level) node = tree[size_t(node)].parent;
+    return node >= 0 && node < int(tree.size()) ? node : -1;
+}
+
+std::string BlockLabel(const ProgramMap& prog, int block)
+{
+    if (block < 0 || block >= int(prog.blocks.size())) return {};
+    const auto& b = prog.blocks[size_t(block)];
+    std::string t = "<" + b.header + ">";
+    const int label = FindInBlock(b, b.header == "group" ? "group_label" : b.header == "master" ? "master_label" : "global_label");
+    if (label >= 0) t += " " + b.opcodes[size_t(label)].value;
+    return t;
+}
+
+std::string NodeLabel(const ProgramMap& prog, const TreeNode& n)
+{
+    if (n.level == kRegion && n.region >= 0 && n.region < int(prog.regions.size()))
+    {
+        const auto& r = prog.regions[size_t(n.region)];
+        return (r.sample.empty() ? std::string("(no sample)") : FileNameOf(r.sample)) + "   " + KeyRange(r.loKey, r.hiKey);
+    }
+    return BlockLabel(prog, n.block) + "   " + std::to_string(n.regions) + (n.regions == 1 ? " zone" : " zones");
+}
+
+std::string WhereText(const ProgramMap& prog, int block, int line = 0)
+{
+    if (block < 0 || block >= int(prog.blocks.size())) return {};
+    const auto& b = prog.blocks[size_t(block)];
+    return "<" + b.header + "> in " + FileNameOf(b.file) + ", line " + std::to_string(line > 0 ? line : b.line);
+}
+
+/// A text centred in a column of width w (inside a group).
+void CenteredText(ImFont* font, const std::string& t, ImVec4 col, float w)
+{
+    ImGui::PushFont(font);
+    const float tw = ImGui::CalcTextSize(t.c_str()).x;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (w - tw) * 0.5f));
+    ImGui::TextColored(col, "%s", t.c_str());
+    ImGui::PopFont();
+}
+
+const char* const kFilterTypes[][2] = {
+    {"lpf_1p", "Low-pass, 1 pole"},      {"lpf_2p", "Low-pass, 2 poles"},       {"lpf_4p", "Low-pass, 4 poles"},
+    {"lpf_6p", "Low-pass, 6 poles"},     {"lpf_2p_sv", "Low-pass, 2 poles SV"}, {"hpf_1p", "High-pass, 1 pole"},
+    {"hpf_2p", "High-pass, 2 poles"},    {"hpf_4p", "High-pass, 4 poles"},      {"hpf_6p", "High-pass, 6 poles"},
+    {"hpf_2p_sv", "High-pass, 2 poles SV"}, {"bpf_1p", "Band-pass, 1 pole"},    {"bpf_2p", "Band-pass, 2 poles"},
+    {"bpf_2p_sv", "Band-pass, 2 poles SV"}, {"brf_1p", "Notch, 1 pole"},        {"brf_2p", "Notch, 2 poles"},
+    {"brf_2p_sv", "Notch, 2 poles SV"},  {"apf_1p", "All-pass"},                {"pink", "Pink"},
+    {"lsh", "Low shelf"},                {"hsh", "High shelf"},                 {"peq", "Peak EQ"},
+};
+
+std::string FilterTypeName(const std::string& t)
+{
+    for (const auto& f : kFilterTypes)
+        if (t == f[0]) return f[1];
+    return t;
+}
+} // namespace
+
+bool EditorUi::SoundSlider(const char* id, const SoundParam& p, float& v, float lo, float hi, ImVec2 size, uint32_t rgb, bool own)
+{
+    const ImVec2 a = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton(id, size);
+    const unsigned iid = ImGui::GetItemID();
+    const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
+    const float pad = 7 * m_scale;
+    const float top = a.y + pad, bottom = a.y + size.y - pad, span = std::max(bottom - top, 1.0f);
+    bool done = false;
+    if (ImGui::IsItemActivated())
+    {
+        m_sliderDragId = iid;
+        m_sliderDragNorm = std::clamp(ParamNorm(p, v, lo, hi), 0.0f, 1.0f);
+        m_sliderDragValue = v;
+        m_sliderMoved = false;
+    }
+    if (active && m_sliderDragId == iid)
+    {
+        // dragged from where it is (no jump on a click); Shift for finer steps
+        const float dy = ImGui::GetIO().MouseDelta.y;
+        if (dy != 0)
+        {
+            const float fine = ImGui::GetIO().KeyShift ? 0.1f : 1.0f;
+            m_sliderDragNorm = std::clamp(m_sliderDragNorm - dy / span * fine, 0.0f, 1.0f);
+            m_sliderDragValue = ParamFromNorm(p, m_sliderDragNorm, lo, hi);
+            m_sliderMoved = true;
+        }
+        v = m_sliderDragValue;
+    }
+    if (ImGui::IsItemDeactivated() && m_sliderDragId == iid)
+    {
+        v = m_sliderDragValue;
+        done = m_sliderMoved;
+        m_sliderDragId = 0;
+        m_sliderMoved = false;
+    }
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float cx = std::round(a.x + size.x * 0.5f);
+    const float tw = 6 * m_scale;
+    dl->AddRectFilled(ImVec2(cx - tw * 0.5f, top), ImVec2(cx + tw * 0.5f, bottom), Col(Th().screen), tw * 0.5f);
+    const float t = std::clamp(ParamNorm(p, v, lo, hi), 0.0f, 1.0f);
+    const bool bipolar = p.scale == SoundScale::Linear && lo < 0 && hi > 0;
+    const float base = bipolar ? std::clamp(ParamNorm(p, 0.0f, lo, hi), 0.0f, 1.0f) : 0.0f;
+    const float y = bottom - t * span, yb = bottom - base * span;
+    dl->AddRectFilled(ImVec2(cx - tw * 0.5f, std::min(y, yb)), ImVec2(cx + tw * 0.5f, std::max(y, yb)), Col(rgb, own ? 0.9f : 0.4f), tw * 0.5f);
+    // the default, a tick beside the track
+    if (p.def >= lo && p.def <= hi)
+    {
+        const float yd = bottom - std::clamp(ParamNorm(p, p.def, lo, hi), 0.0f, 1.0f) * span;
+        dl->AddLine(ImVec2(cx + tw, yd), ImVec2(cx + tw + 4 * m_scale, yd), Col(Th().textDim, 0.8f), 1.0f);
+    }
+    // the handle: filled when the value is set in the block being changed, hollow when it is inherited
+    const float hw = std::min(size.x * 0.36f, 13 * m_scale), hh = 5 * m_scale;
+    const ImVec2 h0(cx - hw, y - hh), h1(cx + hw, y + hh);
+    if (own)
+        dl->AddRectFilled(h0, h1, Col(hovered || active ? Th().text : rgb), 3 * m_scale);
+    else
+    {
+        dl->AddRectFilled(h0, h1, Col(Th().panel), 3 * m_scale);
+        dl->AddRect(h0, h1, Col(hovered || active ? Th().text : Th().textDim), 3 * m_scale, 0, 1.5f * m_scale);
+    }
+    return done;
+}
+
+void EditorUi::EditSfz(const SfzEngine::Info& info, const TextEdit& e, const std::string& what, int block, const std::string& opcode, float value, bool removed)
+{
+    if (e.file.empty()) return;
+    std::string before;
+    if (!ReadWholeFile(e.file, before))
+    {
+        m_mapStatus = "Could not read " + FileNameOf(e.file) + ".";
+        return;
+    }
+    std::string after = before, why;
+    if (!ApplyTextEdit(after, e, why))
+    {
+        m_mapStatus = why;
+        return;
+    }
+    if (after == before) return;
+    if (!WriteWholeFile(e.file, after))
+    {
+        m_mapStatus = "Could not write " + FileNameOf(e.file) + ": is it read-only?";
+        return;
+    }
+    m_mapStatus.clear();
+    if (m_mapUndoPath != info.path) m_mapUndo.clear();
+    m_mapUndoPath = info.path;
+    m_mapUndo.push_back({e.file, std::move(before), std::move(after), what});
+    if (m_mapUndo.size() > 100) m_mapUndo.erase(m_mapUndo.begin());
+    m_mapPending.erase(std::remove_if(m_mapPending.begin(), m_mapPending.end(), [&](const MapPending& p) { return p.block == block && p.opcode == opcode; }),
+                       m_mapPending.end());
+    m_mapPending.push_back({block, opcode, value, removed});
+    // load it again now, not when the watcher sees the file change
+    for (auto& [file, time] : m_watchFiles)
+        if (file == e.file) time = WriteTime(file);
+    m_mapReloads++;
+    m_plugin.LoadSfz(info.path, m_plugin.AssetId());
+}
+
+void EditorUi::UndoSfzEdit(const SfzEngine::Info& info)
+{
+    if (m_mapUndo.empty()) return;
+    const MapUndo u = m_mapUndo.back();
+    std::string now;
+    if (!ReadWholeFile(u.file, now) || now != u.after)
+    {
+        m_mapStatus = FileNameOf(u.file) + " has changed since: undo it in the text editor.";
+        m_mapUndo.clear();
+        return;
+    }
+    if (!WriteWholeFile(u.file, u.before))
+    {
+        m_mapStatus = "Could not write " + FileNameOf(u.file) + ".";
+        return;
+    }
+    m_mapUndo.pop_back();
+    m_mapPending.clear();
+    m_mapStatus.clear();
+    for (auto& [file, time] : m_watchFiles)
+        if (file == u.file) time = WriteTime(file);
+    m_mapReloads++;
+    m_plugin.LoadSfz(info.path, m_plugin.AssetId());
+}
+
+void EditorUi::DrawStructure(const SfzEngine::Info& info)
+{
+    const ProgramMap* prog = info.program.get();
+    if (!prog || m_mapTree.empty())
+    {
+        ImGui::TextDisabled("No zones to show.");
+        return;
+    }
+    const auto& mods = Modules();
+    // the columns: what some block sets, and always the amp envelope and the filter
+    std::vector<int> cols;
+    for (int m = 0; m < kModuleCount; ++m)
+        if (m == kAmpEnv || m == kFilter ||
+            std::any_of(m_mapTree.begin(), m_mapTree.end(), [&](const TreeNode& n) { return n.set[size_t(m)] > 0; }))
+            cols.push_back(m);
+
+    const int selRegionNode = m_mapSelected >= 0 && m_mapSelected < int(m_mapRegionNode.size()) ? m_mapRegionNode[size_t(m_mapSelected)] : -1;
+    const int selNode = NodeAt(m_mapTree, selRegionNode, m_mapEditLevel);
+    const float s = m_scale;
+
+    // the legend
+    ImGui::PushFont(m_fontSmall);
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float h = ImGui::GetTextLineHeight();
+        auto mark = [&](bool filled) {
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const ImVec2 c0(p.x, p.y + (h - 9 * s) * 0.5f), c1(p.x + 18 * s, c0.y + 9 * s);
+            if (filled)
+                dl->AddRectFilled(c0, c1, Col(Th().accent), 4.5f * s);
+            else
+                dl->AddRect(c0, c1, Col(Th().accent, 0.6f), 4.5f * s, 0, 1.0f * s);
+            ImGui::Dummy(ImVec2(18 * s, h));
+            ImGui::SameLine(0, 5 * s);
+        };
+        mark(true);
+        ImGui::TextDisabled("set in this block");
+        ImGui::SameLine(0, 16 * s);
+        mark(false);
+        ImGui::TextDisabled("inherited from a block above");
+        ImGui::SameLine(0, 16 * s);
+        ImGui::TextDisabled("Click a row to change its values on the Sound tab.");
+    }
+    ImGui::PopFont();
+
+    int groups = 0;
+    for (const auto& n : m_mapTree) groups += n.level == kGroup ? 1 : 0;
+    const bool openGroups = groups <= 12 && prog->regions.size() <= 64;
+
+    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit;
+    if (!ImGui::BeginTable("##structure", 1 + int(cols.size()), flags, ImGui::GetContentRegionAvail())) return;
+    ImGui::TableSetupScrollFreeze(1, 1);
+    ImGui::TableSetupColumn("Block", ImGuiTableColumnFlags_WidthStretch);
+    for (int m : cols) ImGui::TableSetupColumn(mods[size_t(m)].shortTitle, ImGuiTableColumnFlags_WidthFixed, std::max(ImGui::CalcTextSize(mods[size_t(m)].shortTitle).x, 36 * s));
+    ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+    for (int c = 0; c <= int(cols.size()); ++c)
+    {
+        ImGui::TableSetColumnIndex(c);
+        ImGui::TableHeader(ImGui::TableGetColumnName(c));
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", c == 0 ? "global > master > group > zone: each block passes its values down, and a block below can set its own instead."
+                                           : mods[size_t(cols[size_t(c - 1)])].tip);
+    }
+
+    auto select = [&](int id) {
+        const TreeNode& n = m_mapTree[size_t(id)];
+        if (n.level == kRegion)
+            m_mapSelected = n.region;
+        else
+        {
+            // the selected zone stays if it is under this block
+            if (NodeAt(m_mapTree, selRegionNode, n.level) != id) m_mapSelected = n.firstRegion;
+            m_mapSoundTab = true;
+        }
+        m_mapEditLevel = n.level;
+    };
+    // the selected block's branch is opened once, when the view is shown
+    std::vector<int> reveal;
+    if (m_mapRevealNode)
+        for (int n = selNode >= 0 ? m_mapTree[size_t(selNode)].parent : -1; n >= 0; n = m_mapTree[size_t(n)].parent) reveal.push_back(n);
+
+    std::function<void(int, const std::array<int, kModuleCount>&)> row = [&](int id, const std::array<int, kModuleCount>& inherited) {
+        const TreeNode& n = m_mapTree[size_t(id)];
+        const bool leaf = n.children.empty();
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGuiTreeNodeFlags tf = ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick;
+        if (leaf) tf |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+        if (n.level >= kMaster || (n.level == kGroup && openGroups)) tf |= ImGuiTreeNodeFlags_DefaultOpen;
+        if (id == selNode) tf |= ImGuiTreeNodeFlags_Selected;
+        if (std::find(reveal.begin(), reveal.end(), id) != reveal.end()) ImGui::SetNextItemOpen(true);
+        const bool swatch = n.level == kGroup || n.level == kRegion;
+        const std::string label = (swatch ? "     " : "") + NodeLabel(*prog, n);
+        const bool open = ImGui::TreeNodeEx(reinterpret_cast<void*>(intptr_t(id)), tf, "%s", label.c_str());
+        if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) select(id);
+        if (m_mapRevealNode && id == selNode) ImGui::SetScrollHereY(0.4f);
+        if (ImGui::IsItemHovered() && ImGui::TableGetHoveredColumn() == 0)
+        {
+            const int line = n.block >= 0 && n.block < int(prog->blocks.size()) ? prog->blocks[size_t(n.block)].line : 0;
+            ImGui::SetTooltip("%s\n%s", WhereText(*prog, n.block, line).c_str(),
+                              n.level == kRegion ? "Click to see this zone." : "Click to change this block's values on the Sound tab.");
+        }
+        if (swatch)
+        {
+            // the group's color, as on the map
+            const int gb = n.level == kGroup ? n.block : (n.region >= 0 ? prog->regions[size_t(n.region)].groupBlock : -1);
+            const auto it = m_mapGroupOrdinalByBlock.find(gb);
+            const float h = ImGui::GetTextLineHeight(), sq = h * 0.55f;
+            const ImVec2 p(ImGui::GetItemRectMin().x + ImGui::GetTreeNodeToLabelSpacing(), ImGui::GetItemRectMin().y + (ImGui::GetItemRectSize().y - sq) * 0.5f);
+            ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + sq, p.y + sq), Col(GroupColor(it != m_mapGroupOrdinalByBlock.end() ? it->second : 0), n.level == kRegion ? 0.55f : 1.0f), 2 * s);
+        }
+        for (size_t c = 0; c < cols.size(); ++c)
+        {
+            ImGui::TableNextColumn();
+            const int m = cols[c];
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const float w = ImGui::GetContentRegionAvail().x, h = ImGui::GetTextLineHeight();
+            const float pw = std::min(w - 4 * s, 22 * s), ph = 9 * s;
+            const ImVec2 c0(std::round(p.x + (w - pw) * 0.5f), std::round(p.y + (h - ph) * 0.5f)), c1(c0.x + pw, c0.y + ph);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            if (n.set[size_t(m)] > 0)
+                dl->AddRectFilled(c0, c1, Col(ModuleColor(m)), ph * 0.5f);
+            else if (inherited[size_t(m)] >= 0)
+                dl->AddRect(c0, c1, Col(ModuleColor(m), 0.6f), ph * 0.5f, 0, 1.0f * s);
+            if (ImGui::TableGetHoveredColumn() == int(c) + 1 && ImGui::IsMouseHoveringRect(ImVec2(p.x, p.y - 2 * s), ImVec2(p.x + w, p.y + h + 2 * s)))
+            {
+                std::string tip;
+                if (n.set[size_t(m)] > 0 && n.block >= 0)
+                {
+                    tip = BlockLabel(*prog, n.block) + " sets:";
+                    int shown = 0;
+                    for (const auto& op : prog->blocks[size_t(n.block)].opcodes)
+                        if (ModuleOf(op.name) == m && shown++ < 16) tip += "\n  " + op.name + "=" + op.value;
+                    if (inherited[size_t(m)] >= 0) tip += "\nIt takes the rest from " + BlockLabel(*prog, m_mapTree[size_t(inherited[size_t(m)])].block) + ".";
+                }
+                else if (inherited[size_t(m)] >= 0)
+                    tip = "Inherited from " + WhereText(*prog, m_mapTree[size_t(inherited[size_t(m)])].block) + ".";
+                else
+                    tip = std::string(mods[size_t(m)].title) + ": not set here or above, the defaults play.";
+                ImGui::SetTooltip("%s", tip.c_str());
+            }
+        }
+        if (open && !leaf)
+        {
+            std::array<int, kModuleCount> next = inherited;
+            for (int m = 0; m < kModuleCount; ++m)
+                if (n.set[size_t(m)] > 0) next[size_t(m)] = id;
+            for (int child : n.children) row(child, next);
+            ImGui::TreePop();
+        }
+    };
+    std::array<int, kModuleCount> none;
+    none.fill(-1);
+    for (size_t i = 0; i < m_mapTree.size(); ++i)
+        if (m_mapTree[i].parent < 0) row(int(i), none);
+    ImGui::EndTable();
+    m_mapRevealNode = false;
+}
+
+void EditorUi::DrawSound(const SfzEngine::Info& info)
+{
+    const ProgramMap* prog = info.program.get();
+    if (!prog || m_mapSelected < 0 || m_mapSelected >= int(prog->regions.size()))
+    {
+        ImGui::TextWrapped("Pick a zone on the map, or a row on the Structure view, to see its envelopes, filter and volume and change them.");
+        return;
+    }
+    const auto& mods = Modules();
+    const float s = m_scale;
+    auto heading = [&](const char* t) {
+        ImGui::Spacing();
+        ImGui::PushFont(m_fontLabel);
+        ImGui::TextColored(ColV(Th().textDim), "%s", Upper(t).c_str());
+        ImGui::PopFont();
+    };
+    const auto& r = prog->regions[size_t(m_mapSelected)];
+    const Chain chain = ChainOf(r);
+    // the level written to; one this zone has not got: the nearest above it, else below
+    int level = std::clamp(m_mapEditLevel, 0, kLevelCount - 1);
+    if (chain[size_t(level)] < 0)
+    {
+        int lv = level;
+        while (lv < kLevelCount && chain[size_t(lv)] < 0) ++lv;
+        if (lv == kLevelCount)
+            for (lv = level; lv > 0 && chain[size_t(lv)] < 0;) --lv;
+        level = lv;
+    }
+    const int block = chain[size_t(level)];
+    if (block < 0 || block >= int(prog->blocks.size()))
+    {
+        ImGui::TextDisabled("This zone has no block to write to.");
+        return;
+    }
+    const auto& b = prog->blocks[size_t(block)];
+    const int regionNode = m_mapSelected < int(m_mapRegionNode.size()) ? m_mapRegionNode[size_t(m_mapSelected)] : -1;
+    const int node = NodeAt(m_mapTree, regionNode, level);
+    const int zones = node >= 0 ? m_mapTree[size_t(node)].regions : 1;
+    const bool canEdit = info.status == SfzEngine::Status::Ready && !m_plugin.Engine().Busy();
+
+    // --- where the changes go: the zone's chain, global first ---
+    heading("Change values in");
+    bool firstChip = true;
+    for (int lv = kGlobal; lv >= kRegion; --lv)
+    {
+        if (chain[size_t(lv)] < 0) continue;
+        if (!firstChip)
+        {
+            ImGui::SameLine(0, 3 * s);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled(">");
+            ImGui::SameLine(0, 3 * s);
+        }
+        firstChip = false;
+        const int nd = NodeAt(m_mapTree, regionNode, lv);
+        const std::string label = lv == kRegion ? std::string("this zone") : LevelName(lv);
+        ImGui::PushID(lv);
+        if (lv == level ? AccentButton(label.c_str()) : Button(label.c_str())) m_mapEditLevel = lv;
+        if (ImGui::IsItemHovered())
+        {
+            const int n = nd >= 0 ? m_mapTree[size_t(nd)].regions : 1;
+            ImGui::SetTooltip("%s\nIts values reach %d %s, except where a block below sets its own.", WhereText(*prog, chain[size_t(lv)]).c_str(), n,
+                              n == 1 ? "zone" : "zones");
+        }
+        ImGui::PopID();
+    }
+    ImGui::PushFont(m_fontSmall);
+    ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().textDim));
+    ImGui::TextWrapped("%s - %s", WhereText(*prog, block).c_str(),
+                       level == kRegion ? "this zone only" : ("reaches " + std::to_string(zones) + (zones == 1 ? " zone" : " zones")).c_str());
+    ImGui::PopStyleColor();
+    {
+        int uses = 0;
+        for (const auto& o : prog->blocks) uses += o.file == b.file && o.line == b.line && o.header == b.header ? 1 : 0;
+        if (uses > 1)
+            ImGui::TextColored(ColV(Th().warn), "This block is in an included file, used %d times: a change reaches every one.", uses);
+    }
+    ImGui::PopFont();
+
+    // how many zones under the block set a value themselves
+    if (m_mapOverridesProgram != prog || m_mapOverridesBlock != block)
+    {
+        m_mapOverridesProgram = prog;
+        m_mapOverridesBlock = block;
+        m_mapOverrides.clear();
+        if (node >= 0 && level > kRegion)
+        {
+            std::vector<int> stack{node};
+            while (!stack.empty())
+            {
+                const TreeNode& n = m_mapTree[size_t(stack.back())];
+                stack.pop_back();
+                if (n.level == kRegion && n.region >= 0)
+                {
+                    const Chain c = ChainOf(prog->regions[size_t(n.region)]);
+                    std::set<std::string> names;
+                    for (int lv = kRegion; lv < level; ++lv)
+                        if (c[size_t(lv)] >= 0)
+                            for (const auto& op : prog->blocks[size_t(c[size_t(lv)])].opcodes) names.insert(CanonicalOpcode(op.name));
+                    for (const auto& nm : names) m_mapOverrides[nm]++;
+                }
+                for (int ch : n.children) stack.push_back(ch);
+            }
+        }
+    }
+
+    // a value at this level: just written, the block's own, or inherited from above
+    struct Val
+    {
+        float v = 0;
+        Found f;
+        bool own = false;
+    };
+    auto valueOf = [&](const char* opcode, float def) -> Val {
+        for (const auto& pend : m_mapPending)
+            if (pend.block == block && pend.opcode == opcode)
+            {
+                if (!pend.removed) return {pend.value, {level, block, -1}, true};
+                const Found up = FindValue(*prog, chain, level + 1, opcode);
+                return {up.level >= 0 ? ParseOpcodeValue(prog->blocks[size_t(up.block)].opcodes[size_t(up.opcode)].value, def) : def, up, false};
+            }
+        const Found f = FindValue(*prog, chain, level, opcode);
+        if (f.level < 0) return {def, f, false};
+        return {ParseOpcodeValue(prog->blocks[size_t(f.block)].opcodes[size_t(f.opcode)].value, def), f, f.level == level};
+    };
+    auto textOf = [&](const Found& f) -> std::string {
+        return f.level >= 0 && f.opcode >= 0 ? prog->blocks[size_t(f.block)].opcodes[size_t(f.opcode)].value : std::string();
+    };
+    const std::string levelName = level == kRegion ? std::string("this zone") : "<" + b.header + ">";
+    auto write = [&](const SoundParam& p, float v) {
+        const std::string text = FormatOpcodeValue(v, p);
+        EditSfz(info, SetOpcodeEdit(*prog, block, p.opcode, text), std::string(p.name) + " in " + levelName, block, p.opcode, ParseOpcodeValue(text, v), false);
+    };
+    auto writeText = [&](const char* opcode, const std::string& text, const char* what) {
+        EditSfz(info, SetOpcodeEdit(*prog, block, opcode, text), std::string(what) + " in " + levelName, block, opcode, 0, false);
+    };
+    auto remove = [&](const SoundParam& p) {
+        EditSfz(info, RemoveOpcodeEdit(*prog, block, p.opcode), std::string(p.name) + " out of " + levelName, block, p.opcode, 0, true);
+    };
+    const bool customEnv = m_plugin.ParamValue(kParamEnvMode) >= 0.5;
+
+    for (int m : {int(kAmpEnv), int(kFilter), int(kFilterEnv), int(kPitchEnv), int(kAmplifier)})
+    {
+        const ModuleSpec& ms = mods[size_t(m)];
+        ImGui::PushID(m);
+        std::vector<Val> vals;
+        for (const auto& p : ms.params) vals.push_back(valueOf(p.opcode, p.def));
+        Val type = m == kFilter ? valueOf("fil_type", 0) : Val{};
+        // the slider being dragged shows its value in the graph too
+        for (size_t i = 0; i < ms.params.size(); ++i)
+        {
+            ImGui::PushID(int(i));
+            if (m_sliderDragId != 0 && ImGui::GetID("##s") == m_sliderDragId) vals[i].v = m_sliderDragValue;
+            ImGui::PopID();
+        }
+        // where its values come from, for the header
+        std::set<int> levels;
+        for (const Val& v : vals)
+            if (v.f.level >= 0) levels.insert(v.f.level);
+        if (type.f.level >= 0) levels.insert(type.f.level);
+        std::string where;
+        for (int lv : levels) where += (where.empty() ? "" : ", ") + std::string(LevelName(lv));
+        if (where.empty()) where = "defaults";
+
+        ImGui::Spacing();
+        ImGui::SetNextItemOpen(!levels.empty() || m == kAmpEnv, ImGuiCond_Once);
+        const bool open = ImGui::CollapsingHeader(ms.title, ImGuiTreeNodeFlags_AllowOverlap);
+        {
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const ImVec2 h0 = ImGui::GetItemRectMin(), h1 = ImGui::GetItemRectMax();
+            ImGui::PushFont(m_fontSmall);
+            const ImVec2 ts = ImGui::CalcTextSize(where.c_str());
+            dl->AddText(ImVec2(h1.x - ts.x - 10 * s, h0.y + (h1.y - h0.y - ts.y) * 0.5f), Col(Th().textDim), where.c_str());
+            ImGui::PopFont();
+            const float sq = 8 * s;
+            dl->AddRectFilled(ImVec2(h1.x - ts.x - 16 * s - sq, h0.y + (h1.y - h0.y - sq) * 0.5f), ImVec2(h1.x - ts.x - 16 * s, h0.y + (h1.y - h0.y + sq) * 0.5f),
+                              Col(ModuleColor(m)), sq * 0.5f);
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s\nSet in: %s", ms.tip, where.c_str());
+        if (!open)
+        {
+            ImGui::PopID();
+            continue;
+        }
+        if (m == kAmpEnv && customEnv)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().warn));
+            ImGui::TextWrapped("The Instrument page's envelope is set to Custom, so it plays instead of this one.");
+            ImGui::PopStyleColor();
+            if (SmallButton("Play this one")) m_plugin.ChangeParamFromUi(kParamEnvMode, 0.0);
+        }
+        ImGui::BeginDisabled(!canEdit);
+        if (m == kFilter)
+        {
+            const bool hasFilter = vals[0].f.level >= 0 && vals[0].v > 0;
+            if (!hasFilter)
+            {
+                ImGui::TextDisabled("No filter: cutoff is not set for this zone.");
+                if (SmallButton(("Add a low-pass filter to " + levelName).c_str())) write(ms.params[0], 8000.0f);
+                ImGui::EndDisabled();
+                ImGui::PopID();
+                continue;
+            }
+            const std::string t = textOf(type.f).empty() ? std::string("lpf_2p") : textOf(type.f);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("Type");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(170 * s);
+            if (ImGui::BeginCombo("##ftype", FilterTypeName(t).c_str()))
+            {
+                for (const auto& ft : kFilterTypes)
+                    if (ImGui::Selectable(ft[1], t == ft[0]) && t != ft[0]) writeText("fil_type", ft[0], "Filter type");
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine();
+            ImGui::PushFont(m_fontSmall);
+            ImGui::AlignTextToFramePadding();
+            if (type.own)
+                ImGui::TextColored(ColV(ModuleColor(m)), "%s", LevelName(level));
+            else
+                ImGui::TextDisabled("%s", type.f.level >= 0 ? LevelName(type.f.level) : "default");
+            ImGui::PopFont();
+        }
+        if (ms.envelope)
+        {
+            // the envelope's shape: times on a log scale so short and long both show; the
+            // sustain a fixed stretch
+            const size_t o = ms.params.size() == 7 ? 1 : 0;
+            const float depth = o ? vals[0].v : 1.0f;
+            auto w = [](float t) { return std::log1p(std::max(t, 0.0f) / 0.05f); };
+            const float segs[6] = {w(vals[o].v), w(vals[o + 1].v), w(vals[o + 2].v), w(vals[o + 3].v), 1.4f, w(vals[o + 5].v)};
+            const float sus = std::clamp(vals[o + 4].v / 100.0f, 0.0f, 1.0f);
+            float total = 0;
+            for (float x : segs) total += x;
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const float gw = ImGui::GetContentRegionAvail().x, gh = 58 * s, pad = 5 * s;
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(p, ImVec2(p.x + gw, p.y + gh), Col(Th().screen), 4 * s);
+            const float x0 = p.x + pad, ww = gw - 2 * pad, yb = p.y + gh - pad, hh = gh - 2 * pad;
+            auto X = [&](float t) { return x0 + ww * t / std::max(total, 0.001f); };
+            float t = 0;
+            ImVec2 pts[7];
+            pts[0] = ImVec2(X(0), yb);
+            t += segs[0];
+            pts[1] = ImVec2(X(t), yb);
+            t += segs[1];
+            pts[2] = ImVec2(X(t), yb - hh);
+            t += segs[2];
+            pts[3] = ImVec2(X(t), yb - hh);
+            t += segs[3];
+            pts[4] = ImVec2(X(t), yb - hh * sus);
+            t += segs[4];
+            pts[5] = ImVec2(X(t), yb - hh * sus);
+            t += segs[5];
+            pts[6] = ImVec2(X(t), yb);
+            const float alpha = depth == 0 ? 0.3f : 1.0f;
+            FillUnder(dl, pts, 7, yb, Col(ModuleColor(m), 0.3f * alpha), Col(ModuleColor(m), 0.03f));
+            GlowLine(dl, pts, 7, ModuleColor(m), alpha, 1.6f * s);
+            // the key let go: where the release starts
+            dl->AddLine(ImVec2(pts[5].x, p.y + pad), ImVec2(pts[5].x, yb), Col(Th().textDim, 0.35f), 1.0f);
+            if (o)
+            {
+                ImGui::PushFont(m_fontSmall);
+                char buf[64];
+                if (depth == 0)
+                    std::snprintf(buf, sizeof buf, "Depth 0: it does nothing");
+                else
+                    std::snprintf(buf, sizeof buf, "Depth %+.0f cents", double(depth));
+                const ImVec2 ts = ImGui::CalcTextSize(buf);
+                dl->AddText(ImVec2(p.x + gw - ts.x - 6 * s, p.y + 4 * s), Col(Th().screenText), buf);
+                ImGui::PopFont();
+            }
+            ImGui::Dummy(ImVec2(gw, gh));
+        }
+
+        // the sliders
+        const size_t n = ms.params.size();
+        const float gap = 4 * s;
+        const float cw = std::floor(std::min((ImGui::GetContentRegionAvail().x - gap * float(n - 1)) / float(n), 58 * s));
+        const float sh = 112 * s;
+        bool openType = false;
+        int typeParam = -1;
+        for (size_t i = 0; i < n; ++i)
+        {
+            const SoundParam& p = ms.params[i];
+            const Val& val = vals[i];
+            if (i) ImGui::SameLine(0, gap);
+            ImGui::BeginGroup();
+            ImGui::PushID(int(i));
+            float v = val.v;
+            const float lo = p.scale == SoundScale::Linear ? std::min(p.lo, v) : p.lo, hi = std::max(p.hi, v);
+            CenteredText(m_fontSmall, ParamText(p, v), ColV(val.own ? Th().text : Th().textDim), cw);
+            if (SoundSlider("##s", p, v, lo, hi, ImVec2(cw, sh), ModuleColor(m), val.own)) write(p, v);
+            const bool sliderHovered = ImGui::IsItemHovered();
+            if (sliderHovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+            {
+                openType = true;
+                typeParam = int(i);
+            }
+            if (sliderHovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) ImGui::OpenPopup("##menu");
+            const auto ov = level > kRegion ? m_mapOverrides.find(p.opcode) : m_mapOverrides.end();
+            const int overrides = ov != m_mapOverrides.end() ? ov->second : 0;
+            if (sliderHovered && m_sliderDragId == 0)
+            {
+                std::string tip = std::string(p.name) + " (" + p.opcode + "): " + ParamTextWithUnit(p, val.v) + "\n";
+                if (val.own)
+                    tip += "Set in " + levelName + (val.f.opcode >= 0 ? ", line " + std::to_string(prog->blocks[size_t(block)].opcodes[size_t(val.f.opcode)].line) : "") + ".";
+                else if (val.f.level >= 0)
+                    tip += "Inherited from " + WhereText(*prog, val.f.block, prog->blocks[size_t(val.f.block)].opcodes[size_t(val.f.opcode)].line) +
+                           ".\nDragging it sets it in " + levelName + ".";
+                else
+                    tip += "Not set: the default plays. Dragging it sets it in " + levelName + ".";
+                if (overrides > 0)
+                    tip += "\n" + std::to_string(overrides) + " of the " + std::to_string(zones) + " zones set their own: this one does not reach them.";
+                tip += std::string("\n") + p.tip + "\nDrag (Shift: finer). Double-click to type a value; right-click for more.";
+                ImGui::SetTooltip("%s", tip.c_str());
+            }
+            if (ImGui::BeginPopup("##menu"))
+            {
+                ImGui::TextDisabled("%s - %s", p.name, p.opcode);
+                ImGui::Separator();
+                if (ImGui::MenuItem("Type a value..."))
+                {
+                    openType = true;
+                    typeParam = int(i);
+                }
+                if (val.own)
+                {
+                    const Found up = FindValue(*prog, chain, level + 1, p.opcode);
+                    const std::string then =
+                        up.level >= 0 ? std::string(LevelName(up.level)) + "'s " + textOf(up) : "the default, " + ParamTextWithUnit(p, p.def);
+                    if (ImGui::MenuItem(("Take it out of " + levelName + " (then: " + then + ")").c_str())) remove(p);
+                }
+                else if (val.f.level > level)
+                {
+                    if (ImGui::MenuItem(("Go to " + std::string(LevelName(val.f.level)) + ", where it is set").c_str())) m_mapEditLevel = val.f.level;
+                }
+                if (p.def >= p.lo && val.v != p.def && ImGui::MenuItem(("Set to the default, " + ParamTextWithUnit(p, p.def)).c_str())) write(p, p.def);
+                const std::string file = val.f.level >= 0 ? prog->blocks[size_t(val.f.block)].file : b.file;
+                if (ImGui::MenuItem(("Open " + FileNameOf(file)).c_str())) m_openInEditor = file;
+                ImGui::EndPopup();
+            }
+            CenteredText(m_fontLabel, p.label, ColV(Th().textDim), cw);
+            if (val.own)
+                CenteredText(m_fontSmall, LevelName(level), ColV(ModuleColor(m)), cw);
+            else
+                CenteredText(m_fontSmall, val.f.level >= 0 ? LevelName(val.f.level) : "default", ColV(Th().textDim, 0.8f), cw);
+            if (overrides > 0) CenteredText(m_fontSmall, std::to_string(overrides) + " own", ColV(Th().warn), cw);
+            ImGui::PopID();
+            ImGui::EndGroup();
+        }
+        if (openType && typeParam >= 0)
+        {
+            const SoundParam& p = ms.params[size_t(typeParam)];
+            m_mapTypeIn = p.opcode;
+            std::snprintf(m_mapTypeBuf, sizeof m_mapTypeBuf, "%s", FormatOpcodeValue(vals[size_t(typeParam)].v, p).c_str());
+            ImGui::OpenPopup("##typein");
+        }
+        if (ImGui::BeginPopup("##typein"))
+        {
+            for (const auto& p : ms.params)
+                if (m_mapTypeIn == p.opcode)
+                {
+                    ImGui::Text("%s (%s)", p.name, p.opcode);
+                    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+                    ImGui::SetNextItemWidth(110 * s);
+                    if (ImGui::InputText("##v", m_mapTypeBuf, sizeof m_mapTypeBuf, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsScientific))
+                    {
+                        const float nv = ParseOpcodeValue(m_mapTypeBuf, NAN);
+                        if (std::isfinite(nv)) write(p, nv);
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%s", p.unit);
+                }
+            ImGui::EndPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::PopID();
+    }
+
+    // the rest of the sound: shown, changed in the text editor
+    std::string others;
+    for (int m : {int(kFilter2), int(kLfo), int(kFlexEg), int(kEq)})
+    {
+        bool set = false;
+        for (int lv = 0; lv < kLevelCount && !set; ++lv)
+            if (chain[size_t(lv)] >= 0)
+                for (const auto& op : prog->blocks[size_t(chain[size_t(lv)])].opcodes)
+                    if (ModuleOf(op.name) == m)
+                    {
+                        set = true;
+                        break;
+                    }
+        if (set) others += (others.empty() ? "" : ", ") + std::string(mods[size_t(m)].title);
+    }
+    if (!others.empty())
+    {
+        heading("Also in this zone");
+        ImGui::TextWrapped("%s: change them in the text editor (the Zone tab lists their opcodes).", others.c_str());
+        if (SmallButton("Open in text editor")) m_openInEditor = b.file;
+    }
 }
 
 } // namespace scp

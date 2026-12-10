@@ -3,12 +3,14 @@
 // keyswitch, release) the page offers to look at one at a time. Exits with 1 on a failure.
 
 #include "key_map.h"
+#include "sfz_sound.h"
 
 #include <sfizz.hpp>
 
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 
 namespace
@@ -29,6 +31,124 @@ void WriteFile(const std::filesystem::path& p, const std::string& text)
 {
     std::ofstream f(p, std::ios::binary);
     f << text;
+}
+
+std::string ReadFile(const std::filesystem::path& p)
+{
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream s;
+    s << f.rdbuf();
+    return s.str();
+}
+
+scp::ProgramMap Load(sfz::Sfizz& synth, const std::filesystem::path& p)
+{
+    scp::ProgramMap m;
+    Check(synth.loadSfzFile(p.string()), "load", __LINE__);
+    m.regions = synth.getRegionSummaries();
+    m.blocks = synth.getSourceBlocks();
+    return m;
+}
+
+/// One edit applied to the file on disk, as the Sound panel does; the program read again.
+bool Edit(sfz::Sfizz& synth, const std::filesystem::path& p, scp::ProgramMap& m, const scp::TextEdit& e, std::string* error = nullptr)
+{
+    std::string content = ReadFile(p), why;
+    if (!scp::ApplyTextEdit(content, e, why))
+    {
+        if (error) *error = why;
+        return false;
+    }
+    WriteFile(p, content);
+    m = Load(synth, p);
+    return true;
+}
+
+/// Where an opcode's value comes from for a region.
+int LevelOf(const scp::ProgramMap& m, size_t region, const char* opcode)
+{
+    return scp::FindValue(m, scp::ChainOf(m.regions[region]), scp::kRegion, opcode).level;
+}
+
+void SoundChecks(const std::filesystem::path& dir)
+{
+    using namespace scp;
+    CHECK(ModuleOf("ampeg_attack") == kAmpEnv && ModuleOf("fileg_depth") == kFilterEnv && ModuleOf("pitcheg_decay") == kPitchEnv);
+    CHECK(ModuleOf("cutoff") == kFilter && ModuleOf("cutoff1") == kFilter && ModuleOf("fil_type") == kFilter && ModuleOf("resonance_oncc3") == kFilter);
+    CHECK(ModuleOf("cutoff2") == kFilter2 && ModuleOf("fil2_type") == kFilter2);
+    CHECK(ModuleOf("lfo1_freq") == kLfo && ModuleOf("amplfo_depth") == kLfo && ModuleOf("eg2_time1") == kFlexEg && ModuleOf("eq1_gain") == kEq);
+    CHECK(ModuleOf("volume") == kAmplifier && ModuleOf("amp_veltrack") == kAmplifier && ModuleOf("pan") == kAmplifier);
+    CHECK(ModuleOf("sample") == -1 && ModuleOf("lokey") == -1 && ModuleOf("egg") == -1);
+    CHECK(CanonicalOpcode("fil1_type") == "fil_type" && CanonicalOpcode("filtype") == "fil_type");
+    CHECK(CanonicalOpcode("cutoff1") == "cutoff" && CanonicalOpcode("cutoff1_oncc5") == "cutoff_oncc5" && CanonicalOpcode("resonance1") == "resonance");
+    CHECK(CanonicalOpcode("ampeg_veltoattack") == "ampeg_vel2attack" && CanonicalOpcode("cutoff2") == "cutoff2");
+
+    // CRLF, as many .sfz files are
+    const std::filesystem::path p = dir / "sound.sfz";
+    WriteFile(p, "<global> ampeg_release=0.3 cutoff=2000\r\n"                  // 1
+                 "<group> ampeg_attack=0.01 fil_type=lpf_2p\r\n"               // 2
+                 "  ampeg_decay=1 // the decay\r\n"                            // 3
+                 "<region> sample=*sine key=60 ampeg_attack=0.2\r\n"          // 4
+                 "<region> sample=*saw key=61\r\n");                          // 5
+    sfz::Sfizz synth;
+    synth.setSampleRate(48000);
+    ProgramMap m = Load(synth, p);
+    CHECK(m.regions.size() == 2 && m.blocks.size() == 4);
+    if (m.regions.size() != 2 || m.blocks.size() != 4) return;
+    CHECK(m.blocks[1].column == 0 && m.blocks[1].endLine == 2 && m.blocks[1].endColumn == 7);
+    CHECK(m.blocks[1].opcodes[2].name == "ampeg_decay" && m.blocks[1].opcodes[2].line == 3 && m.blocks[1].opcodes[2].column == 2);
+    CHECK(m.blocks[1].opcodes[2].valueColumn == 14 && m.blocks[1].opcodes[2].valueEndColumn == 15);
+
+    CHECK(LevelOf(m, 0, "ampeg_attack") == kRegion && LevelOf(m, 1, "ampeg_attack") == kGroup);
+    CHECK(LevelOf(m, 1, "ampeg_release") == kGlobal && LevelOf(m, 1, "ampeg_sustain") == -1);
+    CHECK(LevelOf(m, 1, "fil_type") == kGroup && LevelOf(m, 1, "cutoff") == kGlobal);
+
+    const auto tree = BuildTree(m);
+    CHECK(tree.size() == 4);
+    if (tree.size() == 4)
+    {
+        CHECK(tree[0].level == kGlobal && tree[0].regions == 2 && tree[0].children.size() == 1);
+        CHECK(tree[1].level == kGroup && tree[1].set[kAmpEnv] == 2 && tree[1].set[kFilter] == 1 && tree[1].children.size() == 2);
+        CHECK(tree[2].level == kRegion && tree[2].region == 0 && tree[2].set[kAmpEnv] == 1 && tree[3].region == 1);
+    }
+
+    const int global = m.regions[0].globalBlock, group = m.regions[0].groupBlock;
+    // a value that is there changes in place
+    CHECK(Edit(synth, p, m, SetOpcodeEdit(m, group, "ampeg_attack", "0.5")));
+    CHECK(ReadFile(p).find("<group> ampeg_attack=0.5 fil_type=lpf_2p\r\n") != std::string::npos);
+    // a new one goes after the module's last one in the block
+    CHECK(Edit(synth, p, m, SetOpcodeEdit(m, group, "ampeg_sustain", "50")));
+    CHECK(ReadFile(p).find("  ampeg_decay=1 ampeg_sustain=50 // the decay\r\n") != std::string::npos);
+    CHECK(LevelOf(m, 1, "ampeg_sustain") == kGroup);
+    // or right after the header
+    CHECK(Edit(synth, p, m, SetOpcodeEdit(m, m.regions[1].regionBlock, "ampeg_release", "2")));
+    CHECK(ReadFile(p).find("<region> ampeg_release=2 sample=*saw key=61\r\n") != std::string::npos);
+    CHECK(LevelOf(m, 1, "ampeg_release") == kRegion && LevelOf(m, 0, "ampeg_release") == kGlobal);
+    // taking one out: the region inherits the group's again
+    CHECK(Edit(synth, p, m, RemoveOpcodeEdit(m, m.regions[0].regionBlock, "ampeg_attack")));
+    CHECK(ReadFile(p).find("<region> sample=*sine key=60\r\n") != std::string::npos);
+    CHECK(LevelOf(m, 0, "ampeg_attack") == kGroup);
+    CHECK(Edit(synth, p, m, RemoveOpcodeEdit(m, global, "cutoff")));
+    CHECK(ReadFile(p).find("<global> ampeg_release=0.3\r\n") != std::string::npos);
+    CHECK(RemoveOpcodeEdit(m, global, "cutoff").file.empty()); // nothing left to take out
+
+    // a stale edit is refused
+    TextEdit stale = SetOpcodeEdit(m, group, "ampeg_attack", "1");
+    stale.expect = "0.7";
+    std::string why;
+    CHECK(!Edit(synth, p, m, stale, &why) && !why.empty());
+
+    // a $variable is not written over
+    WriteFile(p, "#define $A 0.2\n<group> ampeg_attack=$A\n<region> sample=*sine\n");
+    m = Load(synth, p);
+    why.clear();
+    CHECK(m.blocks.size() == 2 && !Edit(synth, p, m, SetOpcodeEdit(m, 0, "ampeg_attack", "1"), &why) && why.find("$variable") != std::string::npos);
+
+    const SoundParam& release = Modules()[kAmpEnv].params.back();
+    CHECK(std::string(release.opcode) == "ampeg_release");
+    CHECK(FormatOpcodeValue(0.25f, release) == "0.25" && FormatOpcodeValue(1.23456f, release) == "1.235" && FormatOpcodeValue(0.0001f, release) == "0");
+    CHECK(FormatOpcodeValue(1999.6f, Modules()[kFilter].params[0]) == "2000" && FormatOpcodeValue(50.0f, Modules()[kAmpEnv].params[4]) == "50");
+    CHECK(ParseOpcodeValue("0.5", 1) == 0.5f && ParseOpcodeValue("x", 1) == 1.0f);
 }
 } // namespace
 
@@ -108,6 +228,8 @@ int main()
         if (m.line == 14) reported = true;
     }
     CHECK(reported);
+
+    SoundChecks(dir);
 
     std::error_code ec;
     fs::remove_all(dir, ec);
