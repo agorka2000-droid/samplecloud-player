@@ -41,6 +41,7 @@ struct ProgramMap
     std::vector<sfz::Sfizz::RegionSummary> regions;
     std::vector<sfz::Sfizz::SourceBlock> blocks;
     std::vector<std::string> files; ///< the files the blocks come from (UTF-8), in reading order
+    std::vector<std::string> missingSamples; ///< samples (as RegionSummary::sample) not found on disk, sorted
 };
 
 /// What regions on the same keys and velocities take turns by, or are switched by: the Mapping

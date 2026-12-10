@@ -101,6 +101,8 @@ private:
     void DrawMapping();
     void DrawZoneMap(const SfzEngine::Info& info);
     void DrawZoneDetails(const SfzEngine::Info& info);
+    /// The zones of the chosen layer as a table (the Mapping page's Samples view).
+    void DrawSampleList(const SfzEngine::Info& info);
     /// Loads the program again when its .sfz (or an included file) changes on disk.
     void WatchProgramFiles(const SfzEngine::Info& info);
     void DrawDisk(const CloudSession::View& v, float bottomH);
@@ -213,6 +215,11 @@ private:
     int m_mapReloads = 0;
     std::string m_openInEditor; ///< opened in a text editor after the frame
     bool m_reloadOnChange = true;
+    bool m_mapSamplesView = false; ///< the list instead of the map
+    char m_mapFilter[128] = {};
+    bool m_mapOnlyMissing = false;
+    bool m_mapScrollToRow = false; ///< bring the selected zone's row into view once
+    int m_mapScrollRow = -1;
     bool m_devMappingPage = false; ///< SCP_EDITOR_TAB=mapping shows the page without the setting
     std::string m_watchPath;
     std::shared_ptr<const ProgramMap> m_watchProgram;

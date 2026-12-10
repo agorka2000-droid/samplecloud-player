@@ -13,7 +13,8 @@ namespace
 {
 /// The sample files the regions play (paths relative to the .sfz's folder, default_path included):
 /// how many, how many are missing, their size on disk and formats.
-void CountSampleFiles(SfzEngine::Info& info, const std::vector<sfz::Sfizz::RegionSummary>& regions, const std::filesystem::path& folder)
+void CountSampleFiles(SfzEngine::Info& info, const std::vector<sfz::Sfizz::RegionSummary>& regions, const std::filesystem::path& folder,
+                      std::vector<std::string>& missing)
 {
     std::set<std::string> files;
     for (const auto& r : regions)
@@ -32,6 +33,7 @@ void CountSampleFiles(SfzEngine::Info& info, const std::vector<sfz::Sfizz::Regio
         if (ec)
         {
             info.missingSampleFiles++;
+            missing.push_back(f); // in order: files is a set
             continue;
         }
         info.sampleBytes += int64_t(size);
@@ -173,8 +175,8 @@ void SfzEngine::DoLoad(const std::string& path)
                 for (const auto& b : program->blocks)
                     if (!b.file.empty() && std::find(program->files.begin(), program->files.end(), b.file) == program->files.end())
                         program->files.push_back(b.file);
+                CountSampleFiles(info, summaries, fsPath.parent_path(), program->missingSamples);
                 info.program = std::move(program);
-                CountSampleFiles(info, summaries, fsPath.parent_path());
             }
             else
             {

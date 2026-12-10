@@ -27,6 +27,7 @@
 #include <initializer_list>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -3468,10 +3469,10 @@ uint32_t GroupColor(int ordinal)
     return palette[size_t(std::max(ordinal, 0)) % (sizeof palette / sizeof palette[0])];
 }
 
-/// MIDI velocity of a region's lovel; of its hivel, which sfizz stores as hivel + 0.999 (so that
-/// 1-62 and 63-127 meet)
+/// MIDI velocity of a region's lovel; of its hivel, which sfizz stores just under (hivel + 1) / 127
+/// so that 1-62 and 63-127 meet (127 stays 1)
 int Vel127(float v) { return int(std::lround(std::clamp(v, 0.0f, 1.0f) * 127.0f)); }
-int HiVel127(float v) { return int(std::floor(std::clamp(v, 0.0f, 1.0f) * 127.0f + 1e-3f)); }
+int HiVel127(float v) { return v >= 1.0f ? 127 : std::max(0, int(std::ceil(std::max(v, 0.0f) * 127.0f)) - 1); }
 
 std::string KeyRange(int lo, int hi) { return lo == hi ? NoteName(lo) : NoteName(lo) + " - " + NoteName(hi); }
 
@@ -3632,9 +3633,9 @@ void EditorUi::DrawMapping()
     }
     ImGui::PopFont();
 
-    // --- which layer to look at: round robin, random, articulation, release ---
+    // --- the view (map or list), then which layer to look at: round robin, random, articulation, release ---
     const LayerAxes& axes = m_mapAxes;
-    if (prog && (axes.roundRobins > 1 || !axes.randoms.empty() || !axes.articulations.empty() || axes.releases))
+    if (prog)
     {
         auto choice = [&](const char* id, int count, int& value, const std::function<std::string(int)>& label,
                           const std::function<std::string(int)>& tip) {
@@ -3651,9 +3652,20 @@ void EditorUi::DrawMapping()
             }
             ImGui::PopID();
         };
-        bool first = true;
+        ImGui::PushID("view");
+        if (!m_mapSamplesView ? AccentButton("Map") : Button("Map")) m_mapSamplesView = false;
+        ImGui::SameLine(0, 2 * m_scale);
+        if (m_mapSamplesView ? AccentButton("Samples") : Button("Samples"))
+        {
+            if (!m_mapSamplesView) m_mapScrollToRow = true;
+            m_mapSamplesView = true;
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+            ImGui::SetTooltip("Every zone of the chosen layer as a list: sample, keys, velocities, round. Sort by a column, filter by name.");
+        ImGui::PopID();
+        bool first = false;
         auto legend = [&](const char* text, const char* tip) {
-            if (!first) ImGui::SameLine(0, 18 * m_scale);
+            if (!first) ImGui::SameLine(0, 24 * m_scale);
             first = false;
             ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled("%s", text);
@@ -3711,7 +3723,10 @@ void EditorUi::DrawMapping()
     const float bodyH = ImGui::GetContentRegionAvail().y;
     ImGui::BeginChild("##map", ImVec2(ImGui::GetContentRegionAvail().x - detailW - st.ItemSpacing.x, bodyH), ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    DrawZoneMap(info);
+    if (m_mapSamplesView)
+        DrawSampleList(info);
+    else
+        DrawZoneMap(info);
     ImGui::EndChild();
     ImGui::SameLine();
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12 * m_scale, 8 * m_scale));
@@ -3808,8 +3823,9 @@ void EditorUi::DrawZoneMap(const SfzEngine::Info& info)
         const auto& r = prog->regions[size_t(z.region)];
         const uint32_t c = GroupColor(m_mapGroupOrdinal.empty() ? 0 : m_mapGroupOrdinal[size_t(z.region)]);
         const ImVec2 p0(z.p0.x + inset, z.p0.y + inset), p1(z.p1.x - inset, z.p1.y - inset);
-        dl->AddRectFilled(p0, p1, Col(c, 0.28f), 2 * m_scale);
-        dl->AddRect(p0, p1, Col(c, 0.85f), 2 * m_scale);
+        const bool lost = std::binary_search(prog->missingSamples.begin(), prog->missingSamples.end(), r.sample);
+        dl->AddRectFilled(p0, p1, Col(lost ? Th().error : c, lost ? 0.15f : 0.28f), 2 * m_scale);
+        dl->AddRect(p0, p1, Col(lost ? Th().error : c, 0.85f), 2 * m_scale);
         // the key the sample was recorded on: a mark at the bottom of the zone
         if (r.keyCenter >= r.loKey && r.keyCenter <= r.hiKey && r.keyCenter >= lo && r.keyCenter <= hi)
         {
@@ -3869,6 +3885,7 @@ void EditorUi::DrawZoneMap(const SfzEngine::Info& info)
             std::string t = r.sample.empty() ? std::string("(no sample)") : FileNameOf(r.sample);
             if (r.sequenceLength > 1) t += "   round " + std::to_string(r.sequencePosition) + " of " + std::to_string(r.sequenceLength);
             if (r.loRand > 0 || r.hiRand < 1) t += "   random " + FormatRand(r.loRand) + " - " + FormatRand(r.hiRand);
+            if (std::binary_search(prog->missingSamples.begin(), prog->missingSamples.end(), r.sample)) t += "   (missing)";
             ImGui::TextColored(ColV(under[i] == m_mapSelected ? Th().accent : Th().text), "%s", t.c_str());
         }
         if (under.size() > 12) ImGui::TextDisabled("and %d more", int(under.size() - 12));
@@ -4013,6 +4030,8 @@ void EditorUi::DrawZoneDetails(const SfzEngine::Info& info)
     ImGui::PushFont(m_fontTitle);
     ImGui::TextWrapped("%s", r.sample.empty() ? "(no sample)" : FileNameOf(r.sample).c_str());
     ImGui::PopFont();
+    if (std::binary_search(prog->missingSamples.begin(), prog->missingSamples.end(), r.sample))
+        ImGui::TextColored(ColV(Th().error), "Not found on disk: this zone is silent");
     if (!r.sample.empty() && FileNameOf(r.sample) != r.sample)
     {
         ImGui::PushFont(m_fontSmall);
@@ -4136,6 +4155,155 @@ void EditorUi::DrawZoneDetails(const SfzEngine::Info& info)
         }
         ImGui::EndTable();
     }
+}
+
+void EditorUi::DrawSampleList(const SfzEngine::Info& info)
+{
+    const ProgramMap* prog = info.program.get();
+    if (!prog) return;
+    auto missing = [&](const std::string& s) { return std::binary_search(prog->missingSamples.begin(), prog->missingSamples.end(), s); };
+
+    // the zones of the chosen layer, as on the map, that match the filter
+    std::string filter = m_mapFilter;
+    for (char& c : filter) c = char(std::tolower(static_cast<unsigned char>(c)));
+    std::vector<int> rows;
+    int inLayer = 0;
+    for (size_t i = 0; i < prog->regions.size(); ++i)
+    {
+        const auto& r = prog->regions[i];
+        if (!r.onNote || !RegionInChoice(r, m_mapAxes, m_mapChoice)) continue;
+        ++inLayer;
+        if (m_mapOnlyMissing && !missing(r.sample)) continue;
+        if (!filter.empty())
+        {
+            std::string s = r.sample;
+            for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+            if (s.find(filter) == std::string::npos) continue;
+        }
+        rows.push_back(int(i));
+    }
+
+    // the filter, the count, missing files
+    ImGui::SetNextItemWidth(std::min(240.0f * m_scale, ImGui::GetContentRegionAvail().x * 0.5f));
+    ImGui::InputTextWithHint("##sampleFilter", "Filter by sample name", m_mapFilter, sizeof m_mapFilter);
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    if (int(rows.size()) == inLayer)
+        ImGui::TextDisabled("%d zones", inLayer);
+    else
+        ImGui::TextDisabled("%d of %d zones", int(rows.size()), inLayer);
+    if (!prog->missingSamples.empty())
+    {
+        ImGui::SameLine(0, 16 * m_scale);
+        ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().error));
+        const std::string t = "Only missing (" + std::to_string(prog->missingSamples.size()) + (prog->missingSamples.size() == 1 ? " file)" : " files)");
+        ImGui::Checkbox(t.c_str(), &m_mapOnlyMissing);
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Samples the .sfz names that are not on disk: these zones are silent.");
+    }
+
+    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Sortable | ImGuiTableFlags_Resizable |
+                                  ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingFixedFit;
+    if (!ImGui::BeginTable("##samples", 7, flags, ImGui::GetContentRegionAvail())) return;
+    enum Column { Sample, Keys, Root, Velocity, Round, Random, Group };
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn("Sample", ImGuiTableColumnFlags_WidthStretch, 0, Sample);
+    ImGui::TableSetupColumn("Keys", ImGuiTableColumnFlags_DefaultSort, 0, Keys);
+    ImGui::TableSetupColumn("Root", 0, 0, Root);
+    ImGui::TableSetupColumn("Velocity", 0, 0, Velocity);
+    ImGui::TableSetupColumn("Round", 0, 0, Round);
+    ImGui::TableSetupColumn("Random", 0, 0, Random);
+    ImGui::TableSetupColumn("Group", 0, 0, Group);
+    ImGui::TableHeadersRow();
+
+    // sorted by the clicked column, then by keys and velocity
+    if (const ImGuiTableSortSpecs* specs = ImGui::TableGetSortSpecs(); specs && specs->SpecsCount > 0)
+    {
+        const ImGuiTableColumnSortSpecs& s = specs->Specs[0];
+        const bool desc = s.SortDirection == ImGuiSortDirection_Descending;
+        auto key = [&](int i) {
+            const auto& r = prog->regions[size_t(i)];
+            const int group = m_mapGroupOrdinal.empty() ? 0 : m_mapGroupOrdinal[size_t(i)];
+            switch (s.ColumnUserID)
+            {
+            case Root: return std::make_tuple(int(r.keyCenter), int(r.loKey), Vel127(r.loVel), 0.0f);
+            case Velocity: return std::make_tuple(Vel127(r.loVel), int(r.loKey), 0, 0.0f);
+            case Round: return std::make_tuple(int(r.sequencePosition), int(r.loKey), Vel127(r.loVel), 0.0f);
+            case Random: return std::make_tuple(0, int(r.loKey), Vel127(r.loVel), r.loRand);
+            case Group: return std::make_tuple(group, int(r.loKey), Vel127(r.loVel), 0.0f);
+            default: return std::make_tuple(int(r.loKey), Vel127(r.loVel), int(r.sequencePosition), r.loRand);
+            }
+        };
+        if (s.ColumnUserID == Sample)
+            std::stable_sort(rows.begin(), rows.end(), [&](int x, int y) {
+                const auto& a = prog->regions[size_t(x)].sample;
+                const auto& b = prog->regions[size_t(y)].sample;
+                return desc ? b < a : a < b;
+            });
+        else
+            std::stable_sort(rows.begin(), rows.end(), [&](int x, int y) { return desc ? key(y) < key(x) : key(x) < key(y); });
+    }
+
+    ImGuiListClipper clipper;
+    clipper.Begin(int(rows.size()));
+    if (m_mapScrollToRow)
+    {
+        // show the selected zone's row once (after switching to the list)
+        m_mapScrollToRow = false;
+        const auto it = std::find(rows.begin(), rows.end(), m_mapSelected);
+        if (it != rows.end()) clipper.IncludeItemByIndex(int(it - rows.begin()));
+        m_mapScrollRow = it != rows.end() ? int(it - rows.begin()) : -1;
+    }
+    while (clipper.Step())
+    {
+        for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row)
+        {
+            const int i = rows[size_t(row)];
+            const auto& r = prog->regions[size_t(i)];
+            const bool lost = missing(r.sample);
+            ImGui::TableNextRow();
+            ImGui::PushID(i);
+            ImGui::TableNextColumn();
+            const std::string name = r.sample.empty() ? std::string("(no sample)") : FileNameOf(r.sample);
+            if (lost) ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().error));
+            if (ImGui::Selectable(name.c_str(), i == m_mapSelected, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick))
+            {
+                m_mapSelected = i;
+                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) m_mapSamplesView = false; // show it on the map
+            }
+            if (lost) ImGui::PopStyleColor();
+            if (row == m_mapScrollRow)
+            {
+                ImGui::SetScrollHereY(0.5f);
+                m_mapScrollRow = -1;
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+                ImGui::SetTooltip("%s%s\nDouble-click to show it on the map", r.sample.c_str(), lost ? "\nNot found on disk" : "");
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(KeyRange(r.loKey, r.hiKey).c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(NoteName(r.keyCenter).c_str());
+            ImGui::TableNextColumn();
+            ImGui::Text("%d - %d", std::max(Vel127(r.loVel), 1), HiVel127(r.hiVel));
+            ImGui::TableNextColumn();
+            if (r.sequenceLength > 1)
+                ImGui::Text("%d of %d", int(r.sequencePosition), int(r.sequenceLength));
+            ImGui::TableNextColumn();
+            if (r.loRand > 0 || r.hiRand < 1) ImGui::TextUnformatted((FormatRand(r.loRand) + " - " + FormatRand(r.hiRand)).c_str());
+            ImGui::TableNextColumn();
+            {
+                const int g = m_mapGroupOrdinal.empty() ? 0 : m_mapGroupOrdinal[size_t(i)];
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                const float s = ImGui::GetTextLineHeight() * 0.6f, y = p.y + (ImGui::GetTextLineHeight() - s) * 0.5f;
+                ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + s, y + s), Col(GroupColor(g)), 2 * m_scale);
+                ImGui::Dummy(ImVec2(s, ImGui::GetTextLineHeight()));
+                ImGui::SameLine(0, 4 * m_scale);
+                ImGui::Text("%d", g + 1);
+            }
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndTable();
 }
 
 } // namespace scp
