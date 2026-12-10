@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <set>
 #include <tuple>
@@ -134,12 +135,32 @@ int NoteFromName(const std::string& stem, bool c3Is60)
     return found;
 }
 
-int WavRootNote(const std::string& utf8Path)
+int FileRootNote(const std::string& utf8Path)
 {
     std::ifstream f(FsPath(utf8Path), std::ios::binary);
     unsigned char head[12];
     if (!f.read(reinterpret_cast<char*>(head), 12)) return -1;
-    if (std::string(reinterpret_cast<char*>(head), 4) != "RIFF" || std::string(reinterpret_cast<char*>(head + 8), 4) != "WAVE") return -1;
+    const std::string form(reinterpret_cast<char*>(head), 4), kind(reinterpret_cast<char*>(head + 8), 4);
+    if (form == "FORM" && (kind == "AIFF" || kind == "AIFC"))
+    {
+        // AIFF, big-endian: the INST chunk starts with the base note
+        for (int chunks = 0; chunks < 64; ++chunks)
+        {
+            unsigned char ch[8];
+            if (!f.read(reinterpret_cast<char*>(ch), 8)) return -1;
+            const uint32_t size = uint32_t(ch[4]) << 24 | uint32_t(ch[5]) << 16 | uint32_t(ch[6]) << 8 | uint32_t(ch[7]);
+            if (std::string(reinterpret_cast<char*>(ch), 4) == "INST" && size >= 1)
+            {
+                char note = 0;
+                if (!f.read(&note, 1)) return -1;
+                return note >= 0 && note <= 127 ? int(note) : -1;
+            }
+            f.seekg(std::streamoff(size + (size & 1)), std::ios::cur);
+            if (!f) return -1;
+        }
+        return -1;
+    }
+    if (form != "RIFF" || kind != "WAVE") return -1;
     for (int chunks = 0; chunks < 64; ++chunks)
     {
         unsigned char ch[8];
@@ -169,7 +190,7 @@ ImportPlan PlanImport(const std::vector<std::string>& utf8Paths, bool c3Is60)
         ImportSample s;
         s.path = p;
         s.stem = StemOf(p);
-        s.fileRoot = WavRootNote(p);
+        s.fileRoot = FileRootNote(p);
         plan.samples.push_back(std::move(s));
     }
     std::sort(plan.samples.begin(), plan.samples.end(), [](const ImportSample& a, const ImportSample& b) { return a.stem < b.stem; });
@@ -326,7 +347,7 @@ std::string ImportSfzText(const ImportPlan& plan, const std::vector<std::string>
     for (const auto& [layer, idx] : layers)
     {
         t += "\n<group>";
-        if (plan.layers > 1 && !layer.second.empty()) t += " group_label=" + layer.second;
+        if (plan.layers > 1 && !layer.second.empty()) t += " // " + layer.second; // sfizz has no group_label
         t += "\n";
         std::vector<size_t> order = idx;
         std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
@@ -355,7 +376,8 @@ std::string SafeFileName(const std::string& name)
     return s.empty() ? std::string("New instrument") : s;
 }
 
-std::string CreateInstrument(const ImportPlan& plan, const std::string& parentUtf8, const std::string& name, bool copySamples, std::string& error)
+std::string CreateInstrument(const ImportPlan& plan, const std::string& parentUtf8, const std::string& name, bool copySamples, std::string& error,
+                             const std::function<bool(size_t, size_t)>& progress)
 {
     namespace fs = std::filesystem;
     if (plan.samples.empty())
@@ -378,10 +400,17 @@ std::string CreateInstrument(const ImportPlan& plan, const std::string& parentUt
         error = "Could not make the folder " + folder.u8string() + ".";
         return {};
     }
+    // a folder left half made is taken away again
+    auto fail = [&](const std::string& why) {
+        error = why;
+        fs::remove_all(folder, ec);
+        return std::string();
+    };
     std::vector<std::string> paths;
     std::set<std::string> taken;
     for (const auto& s : plan.samples)
     {
+        if (progress && !progress(paths.size(), plan.samples.size())) return fail("Cancelled.");
         const fs::path src = FsPath(s.path);
         if (copySamples)
         {
@@ -392,11 +421,7 @@ std::string CreateInstrument(const ImportPlan& plan, const std::string& parentUt
             for (int n = 2; taken.count(Lower(file)); ++n) file = stem + " " + std::to_string(n) + ext;
             taken.insert(Lower(file));
             fs::copy_file(src, folder / "samples" / FsPath(file), fs::copy_options::overwrite_existing, ec);
-            if (ec)
-            {
-                error = "Could not copy " + src.filename().u8string() + ": " + ec.message();
-                return {};
-            }
+            if (ec) return fail("Could not copy " + src.filename().u8string() + ": " + ec.message());
             paths.push_back("samples/" + file);
         }
         else
@@ -413,10 +438,11 @@ std::string CreateInstrument(const ImportPlan& plan, const std::string& parentUt
         out << ImportSfzText(plan, paths, folderName);
         if (!out)
         {
-            error = "Could not write " + sfz.u8string() + ".";
-            return {};
+            out.close();
+            return fail("Could not write " + sfz.u8string() + ".");
         }
     }
+    if (progress) progress(paths.size(), plan.samples.size());
     return sfz.u8string();
 }
 

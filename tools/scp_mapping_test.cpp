@@ -214,7 +214,7 @@ void ImportChecks(const std::filesystem::path& dir)
         return path.string();
     };
     std::filesystem::create_directories(dir / "import");
-    CHECK(WavRootNote(wav("plain.wav", -1)) == -1 && WavRootNote(wav("tagged.wav", 57)) == 57);
+    CHECK(FileRootNote(wav("plain.wav", -1)) == -1 && FileRootNote(wav("tagged.wav", 57)) == 57);
 
     // notes and dynamics in the names, two rounds on C4 forte
     ImportPlan plan = PlanImport({wav("Piano_C3_p.wav", -1), wav("Piano_C3_f.wav", -1), wav("Piano_C4_p.wav", -1), wav("Piano_C4_f.wav", -1),
@@ -241,10 +241,29 @@ void ImportChecks(const std::filesystem::path& dir)
     CHECK(std::filesystem::exists(std::filesystem::path(sfz).parent_path() / "samples" / "Piano_C4_f_rr2.wav"));
     const std::string again = CreateInstrument(plan, (dir / "made").string(), "My: Piano?", true, error);
     CHECK(std::filesystem::path(again).parent_path().filename() == "My_ Piano_ 2");
+    // cancelled halfway: nothing left behind
+    size_t heard = 0;
+    const std::string cancelled = CreateInstrument(plan, (dir / "made").string(), "Gone", true, error, [&](size_t done, size_t total) {
+        heard++;
+        return done < 2 && total == 5;
+    });
+    CHECK(cancelled.empty() && error == "Cancelled." && heard == 3 && !std::filesystem::exists(dir / "made" / "Gone"));
+    // an AIFF says its note in its INST chunk
+    {
+        std::string d = "FORM";
+        auto be32 = [&](uint32_t v) { for (int i = 3; i >= 0; --i) d += char((v >> (8 * i)) & 255); };
+        be32(4 + 8 + 20);
+        d += "AIFFINST";
+        be32(20);
+        d += char(45);
+        d += std::string(19, '\0');
+        WriteFile(dir / "import" / "x.aif", d);
+        CHECK(FileRootNote((dir / "import" / "x.aif").string()) == 45);
+    }
     sfz::Sfizz synth;
     synth.setSampleRate(48000);
     ProgramMap m = Load(synth, sfz);
-    CHECK(m.regions.size() == 5);
+    CHECK(m.regions.size() == 5 && synth.getUnknownOpcodes().empty());
     for (const auto& r : m.regions)
         if (r.sample.find("Piano_C4_f_rr2") != std::string::npos) CHECK(r.loKey == 55 && r.hiKey == 72 && r.keyCenter == 60 && r.sequencePosition == 2);
 

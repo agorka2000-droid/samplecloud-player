@@ -3,6 +3,7 @@
 // from the file name or the file's own data, else one key each like a drum kit), velocity layers
 // and round robins from the names (pp/mf/ff, v1..v4, rr1..rr3), and the .sfz that plays them.
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -15,21 +16,22 @@ bool IsAudioFile(const std::string& utf8Path);
 /// The note a file name names: "Piano_C4_mf", "cello-F#2", "Bb3", "c-1" (c4 = 60, or c3 = 60 with
 /// c3Is60). -1 if none.
 int NoteFromName(const std::string& stem, bool c3Is60 = false);
-/// The note a WAV file says it was recorded on (its "smpl" chunk); -1 if it says nothing.
-int WavRootNote(const std::string& utf8Path);
+/// The note a file says it was recorded on (a WAV's "smpl" chunk, an AIFF's "INST"); -1 if it
+/// says nothing.
+int FileRootNote(const std::string& utf8Path);
 
 struct ImportSample
 {
     enum class From
     {
         Name,  ///< the file name
-        File,  ///< the WAV's sampler data
+        File,  ///< the file's sampler data
         Order, ///< none of them: one key each, in name order
         User,  ///< set by hand
     };
     std::string path;    ///< UTF-8
     std::string stem;    ///< file name without the extension
-    int fileRoot = -1;   ///< from the WAV
+    int fileRoot = -1;   ///< from the file
     int root = -1;
     From from = From::Order;
     std::string dynamic; ///< what made its velocity layer ("mf", "v3"); empty if none
@@ -59,7 +61,9 @@ std::string ImportSfzText(const ImportPlan& plan, const std::vector<std::string>
 std::string SafeFileName(const std::string& name);
 /// Writes the instrument to <parent>/<name>/<name>.sfz (" 2", " 3", ... if that folder is taken),
 /// the samples copied into its "samples" folder, or referred to where they are. Returns the
-/// .sfz's path (UTF-8); empty, with a reason, if it could not.
-std::string CreateInstrument(const ImportPlan& plan, const std::string& parentUtf8, const std::string& name, bool copySamples, std::string& error);
+/// .sfz's path (UTF-8); empty, with a reason, if it could not (and nothing left behind).
+/// `progress` hears (samples done, all of them) before each one and at the end; false cancels.
+std::string CreateInstrument(const ImportPlan& plan, const std::string& parentUtf8, const std::string& name, bool copySamples, std::string& error,
+                             const std::function<bool(size_t, size_t)>& progress = {});
 
 } // namespace scp

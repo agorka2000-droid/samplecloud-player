@@ -16,6 +16,8 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <atomic>
+#include <thread>
 #include <cctype>
 #include <cfloat>
 #include <cmath>
@@ -126,6 +128,23 @@ float RightAlignedX(const char* label)
     return ImGui::GetContentRegionMax().x - ImGui::CalcTextSize(label).x - ImGui::GetStyle().FramePadding.x * 2;
 }
 } // namespace
+
+/// Writing a new instrument (copying its samples) away from the editor's thread.
+struct EditorUi::ImportJob
+{
+    std::thread thread;
+    std::atomic<size_t> done{0}, total{0};
+    std::atomic<bool> cancel{false}, finished{false};
+    std::string parent;      ///< where it went
+    std::string sfz, error;  ///< read once finished
+    ~ImportJob()
+    {
+        cancel = true;
+        if (thread.joinable()) thread.join();
+    }
+};
+
+EditorUi::~EditorUi() = default;
 
 EditorUi::EditorUi(PlayerPlugin& plugin, void* nativeWindow) : m_plugin(plugin), m_nativeWindow(nativeWindow)
 {
@@ -367,6 +386,7 @@ void EditorUi::ApplyThemeColors()
 
 void EditorUi::RunDeferredActions()
 {
+    if (m_importJob && m_importJob->finished) FinishCreate();
     if (!m_openUrl.empty())
     {
         platform::OpenUrl(m_openUrl.c_str());
@@ -427,10 +447,12 @@ std::filesystem::path FsPath(const std::string& utf8);
 void EditorUi::OnFilesDropped(const std::vector<std::string>& utf8Paths)
 {
     // an instrument loads (the first one); audio files, and the ones in folders, make a new one
+    if (m_importJob) return; // one is being written
     for (const auto& p : utf8Paths)
         if (HasSfzExtension(p))
         {
             m_plugin.LoadSfz(p);
+            m_importOpen = false;
             return;
         }
     std::vector<std::string> audio;
@@ -684,18 +706,19 @@ float EditorUi::Tracking() const { return 0.9f * m_scale; }
 
 void EditorUi::Frame()
 {
-    // Development aid for the test host: a mouse drag "x0,y0,x1,y1[,alt]" (window pixels) once the
-    // program has loaded, over a few frames.
+    // Development aid for the test host: a mouse drag "x0,y0,x1,y1[,alt[,hold]]" (window pixels)
+    // once the program has loaded, over a few frames; hold: not let go, for a screenshot.
     if (static const char* drag = std::getenv("SCP_EDITOR_DRAG"); drag && m_devDragStep < 40)
     {
         float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-        int alt = 0;
+        int alt = 0, hold = 0;
         char* end = nullptr;
         x0 = std::strtof(drag, &end);
         if (*end == ',') y0 = std::strtof(end + 1, &end);
         if (*end == ',') x1 = std::strtof(end + 1, &end);
         if (*end == ',') y1 = std::strtof(end + 1, &end);
         if (*end == ',') alt = int(std::strtol(end + 1, &end, 10));
+        if (*end == ',') hold = int(std::strtol(end + 1, &end, 10));
         ImGuiIO& io = ImGui::GetIO();
         if (m_devDragStep > 0 || m_plugin.Engine().GetInfo().status == SfzEngine::Status::Ready)
         {
@@ -707,7 +730,7 @@ void EditorUi::Frame()
                 io.AddMouseButtonEvent(0, true);
             }
             if (s > 7 && s <= 27) io.AddMousePosEvent(x0 + (x1 - x0) * float(s - 7) / 20.0f, y0 + (y1 - y0) * float(s - 7) / 20.0f);
-            if (s == 30) io.AddMouseButtonEvent(0, false);
+            if (s == 30 && !hold) io.AddMouseButtonEvent(0, false);
             if (s == 31) io.AddKeyEvent(ImGuiMod_Alt, false);
         }
     }
@@ -4939,12 +4962,14 @@ void EditorUi::UndoSfzEdit(const SfzEngine::Info& info)
 
 namespace
 {
-/// A sample's velocity layer, 0 = softest, among the plan's.
-int ImportLayer(const ImportPlan& plan, const ImportSample& s)
+/// The samples' velocity layers, 0 = softest: by their rank.
+std::map<int, int> ImportLayers(const ImportPlan& plan)
 {
-    std::set<int> ranks;
-    for (const auto& o : plan.samples) ranks.insert(o.dynamicRank);
-    return int(std::distance(ranks.begin(), ranks.find(s.dynamicRank)));
+    std::map<int, int> layers;
+    for (const auto& s : plan.samples) layers[s.dynamicRank] = 0;
+    int n = 0;
+    for (auto& [rank, layer] : layers) layer = n++;
+    return layers;
 }
 
 const char* ImportFromText(ImportSample::From f)
@@ -5030,6 +5055,7 @@ void EditorUi::MoveZone(const SfzEngine::Info& info, int region, const ZoneRect&
 
 void EditorUi::StartImport(const std::vector<std::string>& utf8Paths)
 {
+    if (m_importJob) return; // being written
     std::vector<std::string> all;
     std::map<std::string, int> byHand; // notes set by hand stay
     if (m_importOpen)
@@ -5064,8 +5090,62 @@ void EditorUi::StartImport(const std::vector<std::string>& utf8Paths)
     m_devMappingPage = true; // shown for this, even if the setting is off
 }
 
+void EditorUi::StartCreate()
+{
+    if (m_importJob || m_import.samples.empty()) return;
+    m_importError.clear();
+    auto job = std::make_unique<ImportJob>();
+    job->parent = m_importFolder.empty() ? MyInstrumentsFolder() : m_importFolder;
+    job->total = m_import.samples.size();
+    ImportJob* j = job.get();
+    j->thread = std::thread([j, plan = m_import, name = std::string(m_importName), copy = m_importCopy] {
+        std::string error;
+        j->sfz = CreateInstrument(plan, j->parent, name, copy, error, [j](size_t done, size_t) {
+            j->done = done;
+            return !j->cancel.load();
+        });
+        j->error = error;
+        j->finished = true;
+    });
+    m_importJob = std::move(job);
+}
+
+void EditorUi::FinishCreate()
+{
+    m_importJob->thread.join();
+    const std::string sfz = m_importJob->sfz, parent = m_importJob->parent, error = m_importJob->error;
+    m_importJob.reset();
+    if (sfz.empty())
+    {
+        // cancelled: back to the plan, as it was
+        m_importError = error == "Cancelled." ? std::string() : error;
+        return;
+    }
+    // Browse > On disk finds it too: its folder is searched, unless a searched one holds it
+    Settings settings = GetSettings();
+    auto under = [&](const std::string& root) {
+        return !root.empty() && (parent == root || (parent.size() > root.size() && parent.compare(0, root.size(), root) == 0 &&
+                                                    (parent[root.size()] == '/' || parent[root.size()] == '\\')));
+    };
+    bool searched = under(EffectiveLibraryRoot());
+    for (const auto& f : settings.sampleFolders) searched = searched || under(f);
+    if (!searched)
+    {
+        settings.sampleFolders.push_back(parent);
+        SetSettings(settings);
+        if (m_scan.Started()) m_scan.Start(DiskRoots());
+    }
+    m_plugin.LoadSfz(sfz);
+    m_importOpen = false;
+    m_tab = Tab::Mapping;
+    m_mapView = 0;
+    m_mapSoundTab = false;
+    m_mapSelected = -1;
+}
+
 void EditorUi::StartImportEmpty()
 {
+    if (m_importJob) return;
     // the panel open with nothing in it yet, and the file dialog
     if (!m_importOpen)
     {
@@ -5093,49 +5173,37 @@ void EditorUi::DrawImport()
         const char* kCreate = "Create";
         const float buttonsW = ImGui::CalcTextSize(kAdd).x + ImGui::CalcTextSize(kCancel).x + ImGui::CalcTextSize(kCreate).x + st.FramePadding.x * 6 +
                                st.ItemSpacing.x * 2;
+        const bool busy = m_importJob != nullptr;
         ImGui::PushFont(m_fontTitle);
         ImGui::AlignTextToFramePadding();
         ImGui::Text("New instrument from %d %s", int(plan.samples.size()), plan.samples.size() == 1 ? "sample" : "samples");
         ImGui::PopFont();
         ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - buttonsW));
+        ImGui::BeginDisabled(busy);
         if (Button(kAdd)) m_importPick = true;
+        ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Pick more audio files, or drop them (or a folder of them) on the window.");
         ImGui::SameLine();
-        if (Button(kCancel)) m_importOpen = false;
-        ImGui::SameLine();
-        ImGui::BeginDisabled(plan.samples.empty());
-        if (AccentButton(kCreate))
+        if (Button(kCancel))
         {
-            const std::string parent = m_importFolder.empty() ? MyInstrumentsFolder() : m_importFolder;
-            std::string error;
-            const std::string sfz = CreateInstrument(plan, parent, m_importName, m_importCopy, error);
-            if (sfz.empty())
-                m_importError = error;
+            if (m_importJob)
+                m_importJob->cancel = true;
             else
-            {
-                // Browse > On disk finds it too: its folder is searched, unless a searched one holds it
-                Settings settings = GetSettings();
-                auto under = [&](const std::string& root) {
-                    return !root.empty() && (parent == root || (parent.size() > root.size() && parent.compare(0, root.size(), root) == 0 &&
-                                                                (parent[root.size()] == '/' || parent[root.size()] == '\\')));
-                };
-                bool searched = under(EffectiveLibraryRoot());
-                for (const auto& f : settings.sampleFolders) searched = searched || under(f);
-                if (!searched)
-                {
-                    settings.sampleFolders.push_back(parent);
-                    SetSettings(settings);
-                    if (m_scan.Started()) m_scan.Start(DiskRoots());
-                }
-                m_plugin.LoadSfz(sfz);
                 m_importOpen = false;
-                m_mapView = 0;
-                m_mapSoundTab = false;
-                m_mapSelected = -1;
-            }
         }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(plan.samples.empty() || m_importJob != nullptr);
+        if (AccentButton(kCreate)) StartCreate();
         ImGui::EndDisabled();
     }
+
+    if (m_importJob)
+    {
+        const size_t done = m_importJob->done, total = std::max<size_t>(1, m_importJob->total);
+        const std::string t = "Copying the samples: " + std::to_string(done) + " of " + std::to_string(m_importJob->total);
+        ImGui::ProgressBar(float(done) / float(total), ImVec2(-FLT_MIN, 0), t.c_str());
+    }
+    ImGui::BeginDisabled(m_importJob != nullptr);
 
     // --- the options ---
     ImGui::AlignTextToFramePadding();
@@ -5179,7 +5247,7 @@ void EditorUi::DrawImport()
         if (plan.maxRounds > 1) line += ", up to " + std::to_string(plan.maxRounds) + " round robins";
         int guessed = 0;
         for (const auto& smp : plan.samples) guessed += smp.from == ImportSample::From::Order ? 1 : 0;
-        ImGui::TextDisabled("%s. Notes come from the file names (C4, F#2, Bb3) or the WAV's own data; layers from pp/mf/ff or v1, v2; "
+        ImGui::TextDisabled("%s. Notes come from the file names (C4, F#2, Bb3) or the file's own data; layers from pp/mf/ff or v1, v2; "
                             "rounds from rr1, rr2.", line.c_str());
         if (plan.drumKit && !plan.samples.empty())
             ImGui::TextColored(ColV(Th().warn), "No notes in the names: one key each from C2, like a drum kit. Set a note in the list to play it across keys.");
@@ -5222,8 +5290,18 @@ void EditorUi::DrawImport()
             return std::make_tuple(p.root, p.dynamicRank, p.round) < std::make_tuple(q.root, q.dynamicRank, q.round);
         });
         ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0.0f, 0.5f));
-        for (const int i : order)
+        // only the rows in sight are drawn; the selected one is scrolled to when picked on the map
+        ImGuiListClipper clipper;
+        clipper.Begin(int(order.size()));
+        if (m_importScrollTo >= 0)
         {
+            const auto it = std::find(order.begin(), order.end(), m_importScrollTo);
+            if (it != order.end()) clipper.IncludeItemByIndex(int(it - order.begin()));
+        }
+        while (clipper.Step())
+        for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row)
+        {
+            const int i = order[size_t(row)];
             ImportSample& smp = plan.samples[size_t(i)];
             ImGui::TableNextRow();
             ImGui::PushID(i);
@@ -5231,6 +5309,11 @@ void EditorUi::DrawImport()
             if (ImGui::Selectable(smp.stem.c_str(), i == m_importSelected, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap,
                                   ImVec2(0, ImGui::GetFrameHeight())))
                 m_importSelected = i;
+            if (i == m_importScrollTo)
+            {
+                ImGui::SetScrollHereY(0.5f);
+                m_importScrollTo = -1;
+            }
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s", smp.path.c_str());
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
@@ -5279,6 +5362,7 @@ void EditorUi::DrawImport()
         ImGui::EndTable();
     }
     ImGui::EndChild();
+    ImGui::EndDisabled();
     if (removeAt >= 0)
     {
         plan.samples.erase(plan.samples.begin() + removeAt);
@@ -5340,11 +5424,12 @@ void EditorUi::DrawImportPreview(float height)
     std::map<std::array<int, 4>, int> stacks;
     int hovered = -1;
     const ImVec2 m = ImGui::GetIO().MousePos;
+    const std::map<int, int> layers = ImportLayers(plan);
     for (int i = 0; i < int(plan.samples.size()); ++i)
     {
         const auto& smp = plan.samples[size_t(i)];
         const ImVec2 p0(keyX(std::max(smp.lokey, lo)) + 1, velY(smp.hivel + 1) + 1), p1(keyX(std::min(smp.hikey, hi) + 1) - 1, velY(smp.lovel - 1 < 0 ? 0 : smp.lovel - 1) - 1);
-        const uint32_t c = GroupColor(ImportLayer(plan, smp));
+        const uint32_t c = GroupColor(layers.at(smp.dynamicRank));
         const bool guessed = smp.from == ImportSample::From::Order;
         dl->AddRectFilled(p0, p1, Col(guessed ? Th().warn : c, 0.25f), 2 * m_scale);
         dl->AddRect(p0, p1, Col(guessed ? Th().warn : c, 0.85f), 2 * m_scale);
@@ -5380,7 +5465,7 @@ void EditorUi::DrawImportPreview(float height)
         const auto& smp = plan.samples[size_t(hovered)];
         ImGui::SetTooltip("%s\nroot %s, keys %s, velocity %d - %d%s", smp.stem.c_str(), NoteName(smp.root).c_str(), KeyRange(smp.lokey, smp.hikey).c_str(), smp.lovel,
                           smp.hivel, smp.rounds > 1 ? ("\nround " + std::to_string(smp.round + 1) + " of " + std::to_string(smp.rounds)).c_str() : "");
-        if (ImGui::IsItemClicked()) m_importSelected = hovered;
+        if (ImGui::IsItemClicked()) m_importSelected = m_importScrollTo = hovered;
     }
 }
 

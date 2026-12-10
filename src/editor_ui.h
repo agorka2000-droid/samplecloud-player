@@ -33,6 +33,7 @@ class EditorUi
 {
 public:
     EditorUi(PlayerPlugin& plugin, void* nativeWindow);
+    ~EditorUi(); ///< waits for an instrument being written (cancelled)
 
     /// (Re)builds fonts and style for a DPI scale. Call with the context current, before a frame.
     /// scale: layout units per point; rasterizerDensity: pixels per layout unit for glyphs and the
@@ -125,6 +126,9 @@ private:
     /// Adds audio files (and the ones in dropped folders) to the new instrument, opening it.
     void StartImport(const std::vector<std::string>& utf8Paths);
     void StartImportEmpty();
+    /// Create: writes the instrument on a thread of its own; FinishCreate loads it when it is done.
+    void StartCreate();
+    void FinishCreate();
     /// A zone on the map: its keys, velocities and root key.
     struct ZoneRect
     {
@@ -287,7 +291,10 @@ private:
     std::string m_importFolder; ///< where it goes; empty: My Instruments
     std::string m_importError;
     int m_importSelected = -1;
+    int m_importScrollTo = -1; ///< picked on the preview: the list shows it
     bool m_importPick = false, m_importFolderPick = false;
+    struct ImportJob;
+    std::unique_ptr<ImportJob> m_importJob;
 
     // dragging a zone on the map: its edges, all of it, or its root key
     int m_zoneDrag = 0; ///< what is dragged (bits: left, right, top, bottom, body, root)
