@@ -15,6 +15,7 @@ struct Settings
     std::vector<std::string> sampleFolders; ///< searched for .sfz besides the library
     std::string theme;                    ///< Theme id; empty = the default
     std::string midiCcMode;               ///< what MIDI learn expects (CcModeKey); empty = absolute
+    bool mappingPage = false;             ///< show the Mapping page (zones, layers, opcodes)
 };
 
 /// The current settings (read from disk once, then cached for the process).

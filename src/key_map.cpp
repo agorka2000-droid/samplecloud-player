@@ -94,3 +94,55 @@ KeyMap BuildKeyMap(const std::vector<sfz::Sfizz::RegionSummary>& regions, const 
 }
 
 } // namespace scp
+
+namespace scp
+{
+
+LayerAxes AnalyzeLayers(const std::vector<sfz::Sfizz::RegionSummary>& regions)
+{
+    LayerAxes a;
+    for (const auto& r : regions)
+    {
+        if (r.releaseTrigger) a.releases = true;
+        if (r.sequenceLength > 1) a.roundRobins = std::max(a.roundRobins, int(r.sequenceLength));
+        if (r.loRand > 0.0f || r.hiRand < 1.0f)
+        {
+            const std::pair<float, float> slice(r.loRand, r.hiRand);
+            if (std::find(a.randoms.begin(), a.randoms.end(), slice) == a.randoms.end()) a.randoms.push_back(slice);
+        }
+        if (r.swLastLo >= 0)
+        {
+            auto it = std::find_if(a.articulations.begin(), a.articulations.end(),
+                                   [&](const LayerAxes::Articulation& x) { return x.lo == r.swLastLo && x.hi == r.swLastHi; });
+            if (it == a.articulations.end())
+                a.articulations.push_back({r.swLastLo, r.swLastHi, r.keyswitchLabel});
+            else if (it->label.empty())
+                it->label = r.keyswitchLabel;
+        }
+    }
+    std::sort(a.randoms.begin(), a.randoms.end());
+    std::sort(a.articulations.begin(), a.articulations.end(), [](const auto& x, const auto& y) { return x.lo < y.lo; });
+    return a;
+}
+
+bool RegionInChoice(const sfz::Sfizz::RegionSummary& r, const LayerAxes& axes, const LayerChoice& c)
+{
+    if (r.releaseTrigger != c.releases) return false;
+    if (c.articulation >= 0 && c.articulation < int(axes.articulations.size()) && r.swLastLo >= 0)
+    {
+        const auto& art = axes.articulations[size_t(c.articulation)];
+        if (r.swLastLo > art.hi || r.swLastHi < art.lo) return false;
+    }
+    // the n-th note on a key plays the regions whose seq_position matches it in their own cycle
+    if (c.round >= 0 && r.sequenceLength > 1 && c.round % int(r.sequenceLength) != int(r.sequencePosition) - 1) return false;
+    if (c.random >= 0 && c.random < int(axes.randoms.size()))
+    {
+        // a random value in the middle of the chosen slice
+        const auto& s = axes.randoms[size_t(c.random)];
+        const float v = (s.first + s.second) * 0.5f;
+        if (v < r.loRand || v >= r.hiRand) return false;
+    }
+    return true;
+}
+
+} // namespace scp

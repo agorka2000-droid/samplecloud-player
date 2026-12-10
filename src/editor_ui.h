@@ -9,6 +9,7 @@
 #include <clap/clap.h>
 
 #include <array>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <optional>
@@ -57,6 +58,7 @@ private:
         Instrument,
         Cloud,
         Settings, ///< opened with the gear
+        Mapping,  ///< zones and opcodes of the program; on in the settings
     };
     enum class CloudMode
     {
@@ -94,6 +96,13 @@ private:
     void DrawVolumeValue(ImVec2 p, float w, float h);
     void DrawAbout();
     void DrawSettings();
+    /// The Mapping page: the program's zones by key and velocity, one layer at a time, and the
+    /// opcodes of the selected one.
+    void DrawMapping();
+    void DrawZoneMap(const SfzEngine::Info& info);
+    void DrawZoneDetails(const SfzEngine::Info& info);
+    /// Loads the program again when its .sfz (or an included file) changes on disk.
+    void WatchProgramFiles(const SfzEngine::Info& info);
     void DrawDisk(const CloudSession::View& v, float bottomH);
     /// Browse > Generate: the request on the left, the user's generations on the right.
     void DrawGenerate(const CloudSession::View& v, CloudSession* cloud, float bottomH);
@@ -193,6 +202,23 @@ private:
     char m_genLyrics[1001] = {};
     bool m_genFixedSeed = false;
     int m_genSeed = 1;
+
+    // Mapping page
+    std::shared_ptr<const ProgramMap> m_mapProgram; ///< the program the page shows
+    LayerAxes m_mapAxes;
+    std::vector<int> m_mapGroupOrdinal; ///< per region: its group's number, for its color
+    LayerChoice m_mapChoice;
+    int m_mapSelected = -1; ///< region index
+    std::string m_mapStatus;
+    int m_mapReloads = 0;
+    std::string m_openInEditor; ///< opened in a text editor after the frame
+    bool m_reloadOnChange = true;
+    bool m_devMappingPage = false; ///< SCP_EDITOR_TAB=mapping shows the page without the setting
+    std::string m_watchPath;
+    std::shared_ptr<const ProgramMap> m_watchProgram;
+    std::vector<std::pair<std::string, std::filesystem::file_time_type>> m_watchFiles;
+    double m_watchNext = 0;
+    double m_reloadAt = -1;
 
     // keyboard: the key the mouse plays
     int m_mouseKey = -1;

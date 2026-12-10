@@ -218,6 +218,13 @@ bool OpenFolder(const std::string& utf8Path)
     return XdgOpen(utf8Path);
 }
 
+bool OpenInTextEditor(const std::string& utf8Path)
+{
+    std::error_code ec;
+    if (utf8Path.empty() || !fs::is_regular_file(fs::u8path(utf8Path), ec)) return false;
+    return XdgOpen(utf8Path);
+}
+
 std::vector<fs::path> UIFontFiles()
 {
     // A sans font with Cyrillic and other scripts the built-in IBM Plex lacks. Common paths of

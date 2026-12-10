@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 #include <shobjidl.h>
 #include <wincodec.h>
 
@@ -158,6 +159,44 @@ bool OpenFolder(const std::string& utf8Path)
         sei.lpFile = L"explorer.exe";
         sei.lpParameters = args.c_str();
         ok = ShellExecuteExW(&sei) != FALSE;
+    }
+    if (SUCCEEDED(coInit)) CoUninitialize();
+    return ok;
+}
+
+bool OpenInTextEditor(const std::string& utf8Path)
+{
+    const std::wstring path = Utf8ToWide(utf8Path);
+    std::error_code ec;
+    if (path.empty() || !fs::is_regular_file(fs::path(path), ec)) return false;
+    const HRESULT coInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    AllowSetForegroundWindow(ASFW_ANY);
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof sei;
+    sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    sei.nShow = SW_SHOWNORMAL;
+    // an editor registered for .sfz itself ("open" may well be another sampler)
+    sei.lpVerb = L"edit";
+    sei.lpFile = path.c_str();
+    bool ok = ShellExecuteExW(&sei) != FALSE;
+    if (!ok)
+    {
+        // the app that opens .txt files, else Notepad
+        wchar_t exe[MAX_PATH * 2] = {};
+        DWORD len = DWORD(std::size(exe));
+        const std::wstring args = L"\"" + path + L"\"";
+        sei.lpVerb = nullptr;
+        sei.lpParameters = args.c_str();
+        if (SUCCEEDED(AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_EXECUTABLE, L".txt", L"open", exe, &len)) && exe[0])
+        {
+            sei.lpFile = exe;
+            ok = ShellExecuteExW(&sei) != FALSE;
+        }
+        if (!ok)
+        {
+            sei.lpFile = L"notepad.exe";
+            ok = ShellExecuteExW(&sei) != FALSE;
+        }
     }
     if (SUCCEEDED(coInit)) CoUninitialize();
     return ok;

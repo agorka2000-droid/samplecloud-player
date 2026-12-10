@@ -119,7 +119,7 @@ target_link_libraries(SampleCloudPlayer-impl
     PUBLIC clap clap-wrapper-extensions
     PRIVATE sfizz::sfizz samplecloud::samplecloud)
 if(WIN32)
-    target_link_libraries(SampleCloudPlayer-impl PRIVATE scp_imgui ole32 shell32 uuid windowscodecs)
+    target_link_libraries(SampleCloudPlayer-impl PRIVATE scp_imgui ole32 shell32 shlwapi uuid windowscodecs)
     target_compile_definitions(SampleCloudPlayer-impl PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 elseif(APPLE)
     target_link_libraries(SampleCloudPlayer-impl PRIVATE scp_imgui "-framework Cocoa" "-framework Metal" "-framework QuartzCore" "-framework ImageIO")
@@ -193,6 +193,13 @@ if(SCP_BUILD_TESTS)
     else()
         set(SCP_CLAP_PATH "$<TARGET_FILE:SampleCloudPlayer_clap>")
     endif()
+    # what the Mapping page reads from sfizz
+    add_executable(scp_mapping_test tools/scp_mapping_test.cpp src/key_map.cpp)
+    target_include_directories(scp_mapping_test PRIVATE src)
+    target_link_libraries(scp_mapping_test PRIVATE sfizz::sfizz)
+    scp_set_warnings(scp_mapping_test)
+    set_target_properties(scp_mapping_test PROPERTIES FOLDER tools)
+    add_test(NAME scp_mapping COMMAND scp_mapping_test)
     add_test(NAME scp_render
         COMMAND scp_test_host "${SCP_CLAP_PATH}" --out "${CMAKE_BINARY_DIR}/scp_test_render.wav"
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR})

@@ -84,6 +84,23 @@ bool OpenFolder(const std::string& utf8Path)
     }
 }
 
+bool OpenInTextEditor(const std::string& utf8Path)
+{
+    @autoreleasepool
+    {
+        BOOL isDir = NO;
+        NSString* path = ToNs(utf8Path);
+        if (path.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDir] || isDir) return false;
+        // "open -t": the default text editor
+        NSError* error = nil;
+        NSTask* task = [NSTask launchedTaskWithExecutableURL:[NSURL fileURLWithPath:@"/usr/bin/open"]
+                                                   arguments:@[ @"-t", path ]
+                                                       error:&error
+                                          terminationHandler:nil];
+        return task != nil && error == nil;
+    }
+}
+
 std::vector<fs::path> UIFontFiles()
 {
     // San Francisco, the system UI font (macOS 10.15+); it has no separate semibold file, so the

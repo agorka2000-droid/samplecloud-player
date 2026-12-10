@@ -41,8 +41,11 @@ public:
         int64_t sampleBytes = 0;     ///< what the found ones take on disk
         std::string sampleFormats;   ///< "WAV", "FLAC, WAV", ...
         std::vector<std::string> unknownOpcodes;
+        std::vector<sfz::Sfizz::ParseMessage> parseMessages; ///< errors and warnings with file and line
         std::vector<std::pair<int, std::string>> keyLabels;
         std::shared_ptr<const KeyMap> keyMap; ///< set when status == Ready
+        /// Every region and every block of the file (with its includes); set when status == Ready.
+        std::shared_ptr<const ProgramMap> program;
     };
 
     SfzEngine();

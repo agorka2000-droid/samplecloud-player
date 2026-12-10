@@ -35,6 +35,41 @@ struct KeyMap
     bool Empty() const { return lowest < 0; }
 };
 
+/// The loaded program as the Mapping page shows it.
+struct ProgramMap
+{
+    std::vector<sfz::Sfizz::RegionSummary> regions;
+    std::vector<sfz::Sfizz::SourceBlock> blocks;
+    std::vector<std::string> files; ///< the files the blocks come from (UTF-8), in reading order
+};
+
+/// What regions on the same keys and velocities take turns by, or are switched by: the Mapping
+/// page shows one choice of each at a time.
+struct LayerAxes
+{
+    struct Articulation
+    {
+        int lo = -1, hi = -1; ///< sw_last key (range)
+        std::string label;    ///< sw_label; empty if none
+    };
+    std::vector<Articulation> articulations;      ///< sorted by key
+    int roundRobins = 0;                          ///< the longest seq_length (0: none)
+    std::vector<std::pair<float, float>> randoms; ///< lorand..hirand slices, sorted (empty: none)
+    bool releases = false;                        ///< there are release-trigger regions
+};
+LayerAxes AnalyzeLayers(const std::vector<sfz::Sfizz::RegionSummary>& regions);
+
+/// The choice the Mapping page shows: -1 = every one.
+struct LayerChoice
+{
+    int articulation = -1; ///< index into LayerAxes::articulations
+    int round = -1;        ///< 0-based round of the round robin
+    int random = -1;       ///< index into LayerAxes::randoms
+    bool releases = false; ///< release-trigger regions instead of the note ones
+};
+/// Whether a region sounds in that choice.
+bool RegionInChoice(const sfz::Sfizz::RegionSummary& r, const LayerAxes& axes, const LayerChoice& c);
+
 KeyMap BuildKeyMap(const std::vector<sfz::Sfizz::RegionSummary>& regions,
                    const std::vector<std::pair<int, std::string>>& keyLabels);
 

@@ -141,6 +141,11 @@ EditorUi::EditorUi(PlayerPlugin& plugin, void* nativeWindow) : m_plugin(plugin),
             m_cloudMode = CloudMode::Generate;
         }
         if (std::strcmp(tab, "settings") == 0) m_tab = Tab::Settings;
+        if (std::strcmp(tab, "mapping") == 0)
+        {
+            m_tab = Tab::Mapping;
+            m_devMappingPage = true;
+        }
     }
     if (const char* theme = std::getenv("SCP_EDITOR_THEME")) UseTheme(theme);
 }
@@ -350,6 +355,12 @@ void EditorUi::RunDeferredActions()
         const std::string folder = std::move(m_openFolder);
         m_openFolder.clear();
         m_settingsError = platform::OpenFolder(folder) ? std::string() : "Could not open " + folder;
+    }
+    if (!m_openInEditor.empty())
+    {
+        const std::string file = std::move(m_openInEditor);
+        m_openInEditor.clear();
+        m_mapStatus = platform::OpenInTextEditor(file) ? std::string() : "Could not open " + file + " in a text editor";
     }
     if (m_pickRequested)
     {
@@ -619,6 +630,9 @@ void EditorUi::Frame()
     m_plugin.OnMainThread();
     UpdateMeter();
     if (m_appliedTheme != &Th()) ApplyThemeColors(); // chosen here or in another instance's editor
+    const bool mappingPage = GetSettings().mappingPage || m_devMappingPage;
+    if (!mappingPage && m_tab == Tab::Mapping) m_tab = Tab::Instrument;
+    if (mappingPage) WatchProgramFiles(m_plugin.Engine().GetInfo());
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
@@ -648,6 +662,8 @@ void EditorUi::Frame()
         ImGui::BeginChild("##page", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
         if (m_tab == Tab::Settings)
             DrawSettings();
+        else if (m_tab == Tab::Mapping)
+            DrawMapping();
         else
             DrawCloud();
         ImGui::EndChild();
@@ -714,6 +730,7 @@ void EditorUi::DrawHeader()
     };
     page("Instrument", Tab::Instrument);
     page("Browse", Tab::Cloud);
+    if (GetSettings().mappingPage || m_devMappingPage) page("Mapping", Tab::Mapping);
 
     // right end: About, the gear before it, the output before them
     const float maxX = ImGui::GetWindowPos().x + ImGui::GetContentRegionMax().x;
@@ -3361,6 +3378,14 @@ void EditorUi::DrawSettings()
         if (settings.sampleFolders.empty()) ImGui::TextDisabled("None yet.");
         if (Button("Add folder...")) m_folderPick = FolderPick::SampleFolder;
     }
+    // --- the Mapping page ---
+    heading("Mapping page");
+    {
+        note("A page that shows every zone of the loaded instrument: keys, velocity layers, round robins, keyswitches, and the "
+             "opcodes of each region with the header it comes from. It opens the .sfz in your text editor and loads it again "
+             "when you save.");
+        if (ImGui::Checkbox("Show the Mapping page", &settings.mappingPage)) changed = true;
+    }
     if (!m_settingsError.empty()) ImGui::TextColored(ColV(Th().error), "%s", m_settingsError.c_str());
     ImGui::EndChild();
 
@@ -3407,6 +3432,709 @@ void EditorUi::DrawAbout()
         ImGui::EndChild();
         if (Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
+    }
+}
+
+// ---- Mapping page ------------------------------------------------------------------------------
+
+namespace
+{
+std::filesystem::path FsPath(const std::string& utf8)
+{
+#if defined(__cpp_char8_t)
+    return std::filesystem::path(reinterpret_cast<const char8_t*>(utf8.c_str()));
+#else
+    return std::filesystem::u8path(utf8);
+#endif
+}
+
+std::filesystem::file_time_type WriteTime(const std::string& utf8)
+{
+    std::error_code ec;
+    const auto t = std::filesystem::last_write_time(FsPath(utf8), ec);
+    return ec ? std::filesystem::file_time_type::min() : t;
+}
+
+std::string ParentFolder(const std::string& utf8Path)
+{
+    const size_t slash = utf8Path.find_last_of("/\\");
+    return slash == std::string::npos ? std::string() : utf8Path.substr(0, slash);
+}
+
+/// A hue per group, so the zones of one group read as one.
+uint32_t GroupColor(int ordinal)
+{
+    static const uint32_t palette[] = {0x4C9BE8, 0xE8A23C, 0x5CC08A, 0xD9667A, 0x9C7FE0, 0x4CC4C4, 0xC9B84A, 0xE07E4C};
+    return palette[size_t(std::max(ordinal, 0)) % (sizeof palette / sizeof palette[0])];
+}
+
+/// MIDI velocity of a region's lovel; of its hivel, which sfizz stores as hivel + 0.999 (so that
+/// 1-62 and 63-127 meet)
+int Vel127(float v) { return int(std::lround(std::clamp(v, 0.0f, 1.0f) * 127.0f)); }
+int HiVel127(float v) { return int(std::floor(std::clamp(v, 0.0f, 1.0f) * 127.0f + 1e-3f)); }
+
+std::string KeyRange(int lo, int hi) { return lo == hi ? NoteName(lo) : NoteName(lo) + " - " + NoteName(hi); }
+
+std::string ArticulationName(const LayerAxes::Articulation& a)
+{
+    const std::string keys = KeyRange(a.lo, a.hi);
+    return a.label.empty() ? keys : a.label + " (" + keys + ")";
+}
+
+std::string FormatRand(float v)
+{
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "%.2f", double(v));
+    return buf;
+}
+} // namespace
+
+void EditorUi::WatchProgramFiles(const SfzEngine::Info& info)
+{
+    // the loaded .sfz and the files it includes: when one is saved (in a text editor), the
+    // program loads again
+    if (!m_reloadOnChange || info.path.empty() || info.status == SfzEngine::Status::Loading || m_plugin.Engine().Busy()) return;
+    const double now = ImGui::GetTime();
+    if (info.path != m_watchPath || info.program != m_watchProgram)
+    {
+        // a new load: take the files as they are now
+        std::vector<std::string> files{info.path};
+        if (info.program)
+            files.insert(files.end(), info.program->files.begin(), info.program->files.end());
+        else if (info.path == m_watchPath)
+            for (const auto& f : m_watchFiles) files.push_back(f.first); // a failed reload: keep watching its includes
+        std::sort(files.begin() + 1, files.end());
+        files.erase(std::unique(files.begin() + 1, files.end()), files.end());
+        m_watchFiles.clear();
+        for (const auto& f : files) m_watchFiles.emplace_back(f, WriteTime(f));
+        if (info.path != m_watchPath) m_mapReloads = 0;
+        m_watchPath = info.path;
+        m_watchProgram = info.program;
+        m_watchNext = now + 0.5;
+        m_reloadAt = -1;
+        return;
+    }
+    if (m_reloadAt >= 0 && now >= m_reloadAt)
+    {
+        m_reloadAt = -1;
+        m_mapReloads++;
+        m_plugin.LoadSfz(info.path, m_plugin.AssetId());
+        return;
+    }
+    if (now < m_watchNext) return;
+    m_watchNext = now + 0.5;
+    for (auto& [file, time] : m_watchFiles)
+    {
+        const auto t = WriteTime(file);
+        if (t != time)
+        {
+            time = t;
+            m_reloadAt = now + 0.3; // editors may write a file in more than one go
+        }
+    }
+}
+
+void EditorUi::DrawMapping()
+{
+    const SfzEngine::Info info = m_plugin.Engine().GetInfo();
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const ProgramMap* prog = info.program.get();
+
+    // a new program: its layers; the selection stays if the regions are the same in number (a
+    // reload after an edit)
+    if (info.program != m_mapProgram)
+    {
+        const size_t before = m_mapProgram ? m_mapProgram->regions.size() : 0;
+        m_mapProgram = info.program;
+        m_mapAxes = prog ? AnalyzeLayers(prog->regions) : LayerAxes{};
+        m_mapGroupOrdinal.clear();
+        if (prog)
+        {
+            std::map<int, int> ordinals;
+            for (const auto& r : prog->regions) ordinals.emplace(r.groupBlock, int(ordinals.size()));
+            for (const auto& r : prog->regions) m_mapGroupOrdinal.push_back(ordinals[r.groupBlock]);
+        }
+        if (!prog || prog->regions.size() != before) m_mapSelected = -1;
+        if (m_mapChoice.round >= m_mapAxes.roundRobins) m_mapChoice.round = -1;
+        if (m_mapChoice.random >= int(m_mapAxes.randoms.size())) m_mapChoice.random = -1;
+        if (m_mapChoice.articulation >= int(m_mapAxes.articulations.size())) m_mapChoice.articulation = -1;
+        if (!m_mapAxes.releases) m_mapChoice.releases = false;
+    }
+
+    // --- the toolbar: the file, its buttons ---
+    {
+        const char* kOpen = "Open in text editor";
+        const char* kShow = "Show in folder";
+        const char* kReload = "Reload when saved";
+        const float buttonsW = info.path.empty() ? 0.0f
+                                                 : ImGui::CalcTextSize(kOpen).x + ImGui::CalcTextSize(kShow).x + ImGui::CalcTextSize(kReload).x +
+                                                       ImGui::GetFrameHeight() + st.FramePadding.x * 4 + st.ItemSpacing.x * 3 + st.ItemInnerSpacing.x;
+        ImGui::PushFont(m_fontTitle);
+        ImGui::AlignTextToFramePadding();
+        const std::string name = info.path.empty() ? std::string("No instrument loaded") : FileNameOf(info.path);
+        ImGui::TextUnformatted(Ellipsize(name, std::max(80.0f * m_scale, ImGui::GetContentRegionAvail().x - buttonsW - 16 * m_scale)).c_str());
+        ImGui::PopFont();
+        if (!info.path.empty())
+        {
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", info.path.c_str());
+            ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - buttonsW));
+            if (AccentButton(kOpen)) m_openInEditor = info.path;
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+                ImGui::SetTooltip("Opens the .sfz in your text editor. Save it there and the instrument loads again.");
+            ImGui::SameLine();
+            if (Button(kShow)) m_openFolder = ParentFolder(info.path);
+            ImGui::SameLine();
+            ImGui::Checkbox(kReload, &m_reloadOnChange);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+                ImGui::SetTooltip("Loads the instrument again when the .sfz or a file it includes changes on disk.");
+        }
+    }
+
+    // --- a line about the program ---
+    ImGui::PushFont(m_fontSmall);
+    {
+        std::string line;
+        switch (info.status)
+        {
+        case SfzEngine::Status::Empty: line = "Load an instrument on the Instrument page or in Browse to see its mapping here."; break;
+        case SfzEngine::Status::Loading: line = "Loading..."; break;
+        case SfzEngine::Status::Failed: line = info.error; break;
+        case SfzEngine::Status::Ready:
+            line = std::to_string(info.regions) + (info.regions == 1 ? " region" : " regions");
+            if (info.groups) line += ", " + std::to_string(info.groups) + (info.groups == 1 ? " group" : " groups");
+            if (info.masters) line += ", " + std::to_string(info.masters) + (info.masters == 1 ? " master" : " masters");
+            if (prog && prog->files.size() > 1) line += ", " + std::to_string(prog->files.size()) + " files";
+            break;
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, ColV(info.status == SfzEngine::Status::Failed ? Th().error : Th().textDim));
+        ImGui::TextUnformatted(line.c_str());
+        ImGui::PopStyleColor();
+        int errors = 0, warnings = 0;
+        for (const auto& msg : info.parseMessages) (msg.error ? errors : warnings)++;
+        if (errors || warnings)
+        {
+            ImGui::SameLine();
+            const std::string t = errors ? std::to_string(errors) + (errors == 1 ? " error" : " errors")
+                                         : std::to_string(warnings) + (warnings == 1 ? " warning" : " warnings");
+            ImGui::TextColored(ColV(errors ? Th().error : Th().warn), "%s in the file", t.c_str());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Listed on the right while no zone is selected.");
+        }
+        if (m_mapReloads > 0 && info.status != SfzEngine::Status::Loading)
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("- reloaded after an edit");
+        }
+        if (!m_mapStatus.empty())
+        {
+            ImGui::SameLine();
+            ImGui::TextColored(ColV(Th().error), "%s", m_mapStatus.c_str());
+        }
+    }
+    ImGui::PopFont();
+
+    // --- which layer to look at: round robin, random, articulation, release ---
+    const LayerAxes& axes = m_mapAxes;
+    if (prog && (axes.roundRobins > 1 || !axes.randoms.empty() || !axes.articulations.empty() || axes.releases))
+    {
+        auto choice = [&](const char* id, int count, int& value, const std::function<std::string(int)>& label,
+                          const std::function<std::string(int)>& tip) {
+            ImGui::PushID(id);
+            for (int i = -1; i < count; ++i)
+            {
+                ImGui::SameLine(0, i < 0 ? st.ItemSpacing.x : 2 * m_scale);
+                const bool on = value == i;
+                const std::string text = i < 0 ? std::string("All") : label(i);
+                ImGui::PushID(i);
+                if (on ? AccentButton(text.c_str()) : Button(text.c_str())) value = i;
+                if (i >= 0 && tip && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip(i).c_str());
+                ImGui::PopID();
+            }
+            ImGui::PopID();
+        };
+        bool first = true;
+        auto legend = [&](const char* text, const char* tip) {
+            if (!first) ImGui::SameLine(0, 18 * m_scale);
+            first = false;
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("%s", text);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+        };
+        if (axes.roundRobins > 1)
+        {
+            legend("Round robin", "Zones on the same keys and velocities that take turns: each note plays the next one (seq_length, seq_position).\n"
+                                  "Pick a round to see what plays on that note. All shows them stacked; x4 marks four zones in one place.");
+            choice("rr", axes.roundRobins, m_mapChoice.round, [](int i) { return std::to_string(i + 1); },
+                   [](int i) { return "Round " + std::to_string(i + 1) + ": the zones that play on note " + std::to_string(i + 1) + " of the cycle"; });
+        }
+        if (!axes.randoms.empty())
+        {
+            legend("Random", "Zones that sound for part of the notes, chosen at random (lorand, hirand). Pick a slice to see one of them.");
+            choice("rand", int(axes.randoms.size()), m_mapChoice.random, [](int i) { return std::to_string(i + 1); },
+                   [&](int i) { return "Random " + FormatRand(axes.randoms[size_t(i)].first) + " - " + FormatRand(axes.randoms[size_t(i)].second); });
+        }
+        if (!axes.articulations.empty())
+        {
+            legend("Articulation", "Keyswitches (sw_last): a key outside the playing range picks which zones play.");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(190 * m_scale);
+            const std::string preview =
+                m_mapChoice.articulation < 0 ? std::string("All") : ArticulationName(axes.articulations[size_t(m_mapChoice.articulation)]);
+            if (ImGui::BeginCombo("##art", preview.c_str()))
+            {
+                if (ImGui::Selectable("All", m_mapChoice.articulation < 0)) m_mapChoice.articulation = -1;
+                for (size_t i = 0; i < axes.articulations.size(); ++i)
+                {
+                    ImGui::PushID(int(i));
+                    if (ImGui::Selectable(ArticulationName(axes.articulations[i]).c_str(), m_mapChoice.articulation == int(i)))
+                        m_mapChoice.articulation = int(i);
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+        }
+        if (axes.releases)
+        {
+            legend("Trigger", "Release zones (trigger=release) sound when a key is let go; they are shown on their own.");
+            int v = m_mapChoice.releases ? 0 : -1;
+            ImGui::PushID("trig");
+            ImGui::SameLine();
+            if (v < 0 ? AccentButton("Notes") : Button("Notes")) v = -1;
+            ImGui::SameLine(0, 2 * m_scale);
+            if (v == 0 ? AccentButton("Release") : Button("Release")) v = 0;
+            ImGui::PopID();
+            m_mapChoice.releases = v == 0;
+        }
+    }
+
+    // --- the zone map on the left, the details on the right ---
+    const float detailW = std::clamp(ImGui::GetContentRegionAvail().x * 0.36f, 260.0f * m_scale, 440.0f * m_scale);
+    const float bodyH = ImGui::GetContentRegionAvail().y;
+    ImGui::BeginChild("##map", ImVec2(ImGui::GetContentRegionAvail().x - detailW - st.ItemSpacing.x, bodyH), ImGuiChildFlags_Borders,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    DrawZoneMap(info);
+    ImGui::EndChild();
+    ImGui::SameLine();
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12 * m_scale, 8 * m_scale));
+    ImGui::BeginChild("##detail", ImVec2(0, bodyH), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleVar();
+    DrawZoneDetails(info);
+    ImGui::EndChild();
+}
+
+void EditorUi::DrawZoneMap(const SfzEngine::Info& info)
+{
+    const ProgramMap* prog = info.program.get();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 wp = ImGui::GetCursorScreenPos();
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float gutter = 30 * m_scale; // velocity numbers
+    const float kbH = std::clamp(avail.y * 0.14f, 34.0f * m_scale, 60.0f * m_scale);
+    const float namesH = m_fontSmall->FontSize + 3 * m_scale;
+    const ImVec2 a(wp.x + gutter, wp.y + 4 * m_scale);
+    const ImVec2 b(wp.x + avail.x - 4 * m_scale, wp.y + avail.y - kbH - namesH - 4 * m_scale);
+    if (b.x - a.x < 40 || b.y - a.y < 40) return;
+
+    // the keys: whole octaves around what the program uses, two at least
+    int lo = 36, hi = 83;
+    if (info.keyMap && !info.keyMap->Empty())
+    {
+        lo = info.keyMap->lowest - info.keyMap->lowest % 12;
+        hi = info.keyMap->highest + (11 - info.keyMap->highest % 12);
+        while (hi - lo + 1 < 24)
+        {
+            if (hi <= 127 - 12)
+                hi += 12;
+            else if (lo >= 12)
+                lo -= 12;
+            else
+                break;
+        }
+        hi = std::min(hi, 127);
+    }
+    const int nKeys = hi - lo + 1;
+    const float colW = (b.x - a.x) / float(nKeys);
+    const float h = b.y - a.y;
+    auto keyX = [&](int k) { return a.x + float(k - lo) * colW; };
+    // velocity v (0..127) owns the band from v to v + 1 of 128
+    auto velY = [&](int v) { return b.y - h * float(v) / 128.0f; };
+
+    // the screen: black keys' columns a shade darker, lines at every C and every 32 velocities
+    dl->AddRectFilled(a, b, Col(Th().screen));
+    for (int k = lo; k <= hi; ++k)
+        if (IsBlack(k)) dl->AddRectFilled(ImVec2(keyX(k), a.y), ImVec2(keyX(k) + colW, b.y), Col(Th().screenGrid, 0.35f));
+    for (int k = lo; k <= hi; ++k)
+        if (k % 12 == 0) dl->AddLine(ImVec2(keyX(k), a.y), ImVec2(keyX(k), b.y), Col(Th().screenGrid, 0.9f));
+    ImGui::PushFont(m_fontSmall);
+    for (int v : {32, 64, 96, 127})
+    {
+        const float y = velY(v == 127 ? 128 : v);
+        if (v != 127) dl->AddLine(ImVec2(a.x, y), ImVec2(b.x, y), Col(Th().screenGrid, 0.6f));
+        const std::string t = std::to_string(v);
+        const ImVec2 ts = ImGui::CalcTextSize(t.c_str());
+        dl->AddText(ImVec2(a.x - ts.x - 5 * m_scale, std::clamp(y - ts.y * 0.5f, a.y, b.y - ts.y)), Col(Th().textDim), t.c_str());
+    }
+    {
+        const ImVec2 ts = ImGui::CalcTextSize("1");
+        dl->AddText(ImVec2(a.x - ts.x - 5 * m_scale, b.y - ts.y), Col(Th().textDim), "1");
+    }
+    ImGui::PopFont();
+
+    // the zones of the chosen layer; zones in one place are counted (round robins and randoms
+    // shown together)
+    struct Zone
+    {
+        int region;
+        ImVec2 p0, p1;
+    };
+    std::vector<Zone> zones;
+    std::map<std::array<int, 4>, int> stacks;
+    if (prog)
+    {
+        for (size_t i = 0; i < prog->regions.size(); ++i)
+        {
+            const auto& r = prog->regions[i];
+            if (!r.onNote || !RegionInChoice(r, m_mapAxes, m_mapChoice)) continue;
+            const int k0 = std::max(int(r.loKey), lo), k1 = std::min(int(r.hiKey), hi);
+            if (k0 > k1) continue;
+            const int v0 = Vel127(r.loVel), v1 = HiVel127(r.hiVel);
+            zones.push_back({int(i), ImVec2(keyX(k0), velY(v1 + 1)), ImVec2(keyX(k1 + 1), velY(v0))});
+            stacks[{k0, k1, v0, v1}]++;
+        }
+    }
+    dl->PushClipRect(a, b, true);
+    const float inset = std::min(1.0f * m_scale, colW * 0.1f);
+    for (const Zone& z : zones)
+    {
+        const auto& r = prog->regions[size_t(z.region)];
+        const uint32_t c = GroupColor(m_mapGroupOrdinal.empty() ? 0 : m_mapGroupOrdinal[size_t(z.region)]);
+        const ImVec2 p0(z.p0.x + inset, z.p0.y + inset), p1(z.p1.x - inset, z.p1.y - inset);
+        dl->AddRectFilled(p0, p1, Col(c, 0.28f), 2 * m_scale);
+        dl->AddRect(p0, p1, Col(c, 0.85f), 2 * m_scale);
+        // the key the sample was recorded on: a mark at the bottom of the zone
+        if (r.keyCenter >= r.loKey && r.keyCenter <= r.hiKey && r.keyCenter >= lo && r.keyCenter <= hi)
+        {
+            const float cx = keyX(r.keyCenter) + colW * 0.5f;
+            const float s = std::min(colW * 0.3f, 4.0f * m_scale);
+            dl->AddTriangleFilled(ImVec2(cx - s, p1.y), ImVec2(cx + s, p1.y), ImVec2(cx, p1.y - s * 1.4f), Col(c, 0.95f));
+        }
+    }
+    // how many zones share a place, in its corner
+    ImGui::PushFont(m_fontSmall);
+    for (const auto& [key, n] : stacks)
+    {
+        if (n < 2) continue;
+        const ImVec2 p0(keyX(key[0]), velY(key[3] + 1));
+        const ImVec2 p1(keyX(key[1] + 1), velY(key[2]));
+        const std::string t = "x" + std::to_string(n);
+        const ImVec2 ts = ImGui::CalcTextSize(t.c_str());
+        if (p1.x - p0.x < ts.x + 4 * m_scale || p1.y - p0.y < ts.y) continue;
+        dl->AddText(ImVec2(p1.x - ts.x - 3 * m_scale, p0.y + 1 * m_scale), Col(Th().screenText), t.c_str());
+    }
+    ImGui::PopFont();
+
+    // the selected zone on top
+    for (const Zone& z : zones)
+        if (z.region == m_mapSelected) dl->AddRect(z.p0, z.p1, Col(Th().accent), 2 * m_scale, 0, 2.5f * m_scale);
+
+    // notes being played: a dot at their key and velocity, so it shows which zone they hit
+    for (int k = lo; k <= hi; ++k)
+    {
+        if (!m_plugin.KeyDown(k)) continue;
+        const float x = keyX(k) + colW * 0.5f;
+        const float y = velY(Vel127(m_plugin.KeyVelocity(k))) - h / 256.0f;
+        dl->AddLine(ImVec2(x, a.y), ImVec2(x, b.y), Col(Th().accent, 0.25f), std::max(1.0f, colW * 0.3f));
+        dl->AddCircleFilled(ImVec2(x, y), 6 * m_scale, Col(Th().accent, 0.35f));
+        dl->AddCircleFilled(ImVec2(x, y), 3.5f * m_scale, Col(Th().accent));
+    }
+    dl->PopClipRect();
+    dl->AddRect(a, b, Col(Th().border));
+
+    // the mouse: the zones under it in a tooltip; a click selects one, again the next under it
+    ImGui::SetCursorScreenPos(a);
+    ImGui::InvisibleButton("##zones", ImVec2(b.x - a.x, b.y - a.y));
+    if (ImGui::IsItemHovered() && prog)
+    {
+        const ImVec2 m = ImGui::GetIO().MousePos;
+        std::vector<int> under;
+        for (const Zone& z : zones)
+            if (m.x >= z.p0.x && m.x < z.p1.x && m.y >= z.p0.y && m.y < z.p1.y) under.push_back(z.region);
+        const int key = std::clamp(lo + int((m.x - a.x) / colW), lo, hi);
+        const int vel = std::clamp(int((b.y - m.y) / h * 128.0f), 1, 127);
+        ImGui::BeginTooltip();
+        ImGui::Text("%s, velocity %d", NoteName(key).c_str(), vel);
+        if (under.empty()) ImGui::TextDisabled("No zone here");
+        for (size_t i = 0; i < under.size() && i < 12; ++i)
+        {
+            const auto& r = prog->regions[size_t(under[i])];
+            std::string t = r.sample.empty() ? std::string("(no sample)") : FileNameOf(r.sample);
+            if (r.sequenceLength > 1) t += "   round " + std::to_string(r.sequencePosition) + " of " + std::to_string(r.sequenceLength);
+            if (r.loRand > 0 || r.hiRand < 1) t += "   random " + FormatRand(r.loRand) + " - " + FormatRand(r.hiRand);
+            ImGui::TextColored(ColV(under[i] == m_mapSelected ? Th().accent : Th().text), "%s", t.c_str());
+        }
+        if (under.size() > 12) ImGui::TextDisabled("and %d more", int(under.size() - 12));
+        if (under.size() > 1) ImGui::TextDisabled("Click again for the next one");
+        ImGui::EndTooltip();
+        if (ImGui::IsItemClicked())
+        {
+            if (under.empty())
+                m_mapSelected = -1;
+            else
+            {
+                // the top one first, then down the stack
+                const auto it = std::find(under.begin(), under.end(), m_mapSelected);
+                m_mapSelected = it == under.end() ? under.back() : under[size_t((size_t(it - under.begin()) + under.size() - 1) % under.size())];
+            }
+        }
+    }
+
+    // the keys under the map, as wide as their columns; a click plays (lower = louder)
+    const ImVec2 k0(a.x, b.y + 3 * m_scale), k1(b.x, b.y + 3 * m_scale + kbH);
+    ImGui::SetCursorScreenPos(k0);
+    ImGui::InvisibleButton("##mapkeys", ImVec2(k1.x - k0.x, k1.y - k0.y));
+    const bool kbHovered = ImGui::IsItemHovered();
+    const bool kbActive = ImGui::IsItemActive();
+    const ImVec2 m = ImGui::GetIO().MousePos;
+    const int underKey = (kbHovered || kbActive) && m.x >= k0.x && m.x < k1.x ? std::clamp(lo + int((m.x - k0.x) / colW), lo, hi) : -1;
+    const float vel = std::clamp(0.25f + 0.75f * (m.y - k0.y) / (k1.y - k0.y), 0.05f, 1.0f);
+    if (ImGui::IsItemActivated() && underKey >= 0)
+    {
+        m_mouseKey = underKey;
+        m_plugin.PlayNoteFromUi(underKey, vel);
+    }
+    else if (kbActive && underKey >= 0 && underKey != m_mouseKey)
+    {
+        if (m_mouseKey >= 0) m_plugin.StopNoteFromUi(m_mouseKey);
+        m_mouseKey = underKey;
+        m_plugin.PlayNoteFromUi(underKey, vel);
+    }
+    if (!kbActive && m_mouseKey >= 0)
+    {
+        m_plugin.StopNoteFromUi(m_mouseKey);
+        m_mouseKey = -1;
+    }
+    for (int k = lo; k <= hi; ++k)
+    {
+        const bool black = IsBlack(k);
+        const KeyInfo* ki = info.keyMap ? &info.keyMap->keys[size_t(k)] : nullptr;
+        uint32_t c = black ? Th().keyBlack : Th().keyWhite;
+        if (ki && ki->keyswitch)
+            c = black ? Th().keySwitchBlack : Th().keySwitchWhite;
+        else if (!ki || ki->regions == 0)
+            c = black ? Th().keyBlackSilent : Th().keyWhiteSilent;
+        if (m_plugin.KeyDown(k)) c = black ? Th().keyDownBlack : Th().keyDownWhite;
+        const ImVec2 p0(keyX(k), k0.y), p1(keyX(k + 1), black ? k0.y + (k1.y - k0.y) * 0.62f : k1.y);
+        dl->AddRectFilled(p0, p1, Col(c));
+        if (!black && !IsBlack(k + 1)) dl->AddLine(ImVec2(p1.x, k0.y), ImVec2(p1.x, k1.y), Col(Th().border, 0.7f));
+        if (k == underKey && !kbActive) dl->AddRectFilled(p0, p1, Col(Th().accent, 0.18f));
+    }
+    dl->AddRect(k0, k1, Col(Th().border));
+    if (underKey >= 0 && kbHovered && info.keyMap)
+    {
+        const KeyInfo& ki = info.keyMap->keys[size_t(underKey)];
+        std::string t = NoteName(underKey);
+        if (!ki.label.empty()) t += "  " + ki.label;
+        if (ki.keyswitch) t += ki.keyswitchLabel.empty() ? "  (keyswitch)" : "  (keyswitch: " + ki.keyswitchLabel + ")";
+        ImGui::SetTooltip("%s", t.c_str());
+    }
+    // octave names under the keys
+    ImGui::PushFont(m_fontSmall);
+    for (int k = lo; k <= hi; ++k)
+        if (k % 12 == 0) dl->AddText(ImVec2(keyX(k) + 2 * m_scale, k1.y + 1 * m_scale), Col(Th().textDim), NoteName(k).c_str());
+    ImGui::PopFont();
+}
+
+void EditorUi::DrawZoneDetails(const SfzEngine::Info& info)
+{
+    const ProgramMap* prog = info.program.get();
+    auto heading = [&](const char* t) {
+        ImGui::Spacing();
+        ImGui::PushFont(m_fontLabel);
+        ImGui::TextColored(ColV(Th().textDim), "%s", Upper(t).c_str());
+        ImGui::PopFont();
+    };
+    auto fileLine = [](const std::string& file, int line) { return FileNameOf(file) + ", line " + std::to_string(line); };
+
+    if (!prog || m_mapSelected < 0 || m_mapSelected >= int(prog->regions.size()))
+    {
+        // nothing selected: the program's files, what the parser said, the layers
+        if (prog)
+            ImGui::TextWrapped("Click a zone to see its sample and opcodes. Zones in one place are counted (x2, x4); click again to step through them.");
+        if (prog && !prog->files.empty())
+        {
+            heading("Files");
+            for (size_t i = 0; i < prog->files.size(); ++i)
+            {
+                ImGui::PushID(int(i));
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(FileNameOf(prog->files[i]).c_str());
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", prog->files[i].c_str());
+                ImGui::SameLine();
+                if (SmallButton("Open")) m_openInEditor = prog->files[i];
+                ImGui::PopID();
+            }
+        }
+        if (!info.parseMessages.empty())
+        {
+            heading("Parser");
+            ImGui::PushFont(m_fontSmall);
+            for (size_t i = 0; i < info.parseMessages.size() && i < 100; ++i)
+            {
+                const auto& msg = info.parseMessages[i];
+                ImGui::PushStyleColor(ImGuiCol_Text, ColV(msg.error ? Th().error : Th().warn));
+                ImGui::TextWrapped("%s: %s", fileLine(msg.file, msg.line).c_str(), msg.text.c_str());
+                ImGui::PopStyleColor();
+            }
+            ImGui::PopFont();
+        }
+        if (!info.unknownOpcodes.empty())
+        {
+            heading("Opcodes the player ignores");
+            std::string t;
+            for (const auto& o : info.unknownOpcodes) t += (t.empty() ? "" : ", ") + o;
+            ImGui::PushFont(m_fontSmall);
+            ImGui::TextWrapped("%s", t.c_str());
+            ImGui::PopFont();
+        }
+        if (prog)
+        {
+            heading("Layers");
+            const LayerAxes& axes = m_mapAxes;
+            if (info.keyMap) ImGui::Text("Velocity layers: up to %d on a key", info.keyMap->maxLayers);
+            if (axes.roundRobins > 1) ImGui::Text("Round robin: up to %d rounds", axes.roundRobins);
+            if (!axes.randoms.empty()) ImGui::Text("Random: %d slices", int(axes.randoms.size()));
+            if (!axes.articulations.empty()) ImGui::Text("Articulations: %d keyswitches", int(axes.articulations.size()));
+            if (axes.releases) ImGui::TextUnformatted("Release samples: yes");
+        }
+        return;
+    }
+
+    const auto& r = prog->regions[size_t(m_mapSelected)];
+    // the sample
+    ImGui::PushFont(m_fontTitle);
+    ImGui::TextWrapped("%s", r.sample.empty() ? "(no sample)" : FileNameOf(r.sample).c_str());
+    ImGui::PopFont();
+    if (!r.sample.empty() && FileNameOf(r.sample) != r.sample)
+    {
+        ImGui::PushFont(m_fontSmall);
+        ImGui::PushStyleColor(ImGuiCol_Text, ColV(Th().textDim));
+        ImGui::TextWrapped("%s", r.sample.c_str());
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+    }
+
+    // what it answers to
+    heading("Plays on");
+    if (ImGui::BeginTable("##facts", 2, ImGuiTableFlags_SizingFixedFit))
+    {
+        auto row = [&](const char* name, const std::string& value) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("%s", name);
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(value.c_str());
+        };
+        // cells after the value: a round robin's cycle, a random slice
+        auto cells = [&](int count, int lit) {
+            ImGui::SameLine();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const float cell = 10 * m_scale, gap = 2 * m_scale, y = p.y + (ImGui::GetTextLineHeight() - cell) * 0.5f;
+            const int n = std::min(count, 32);
+            for (int i = 0; i < n; ++i)
+            {
+                const ImVec2 c0(p.x + float(i) * (cell + gap), y);
+                dl->AddRectFilled(c0, ImVec2(c0.x + cell, c0.y + cell), Col(i == lit ? Th().accent : Th().border), 2 * m_scale);
+            }
+            ImGui::Dummy(ImVec2(float(n) * (cell + gap), ImGui::GetTextLineHeight()));
+        };
+        row("Keys", KeyRange(r.loKey, r.hiKey));
+        row("Root key", NoteName(r.keyCenter) + (r.keyCenter < r.loKey || r.keyCenter > r.hiKey ? "  (outside its keys)" : ""));
+        row("Velocity", std::to_string(std::max(Vel127(r.loVel), 1)) + " - " + std::to_string(HiVel127(r.hiVel)));
+        if (r.sequenceLength > 1)
+        {
+            row("Round robin", std::to_string(r.sequencePosition) + " of " + std::to_string(r.sequenceLength));
+            cells(r.sequenceLength, r.sequencePosition - 1);
+        }
+        if (r.loRand > 0 || r.hiRand < 1)
+        {
+            row("Random", FormatRand(r.loRand) + " - " + FormatRand(r.hiRand));
+            ImGui::SameLine();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const float w = 90 * m_scale, bh = 8 * m_scale, y = p.y + (ImGui::GetTextLineHeight() - bh) * 0.5f;
+            dl->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w, y + bh), Col(Th().border), 2 * m_scale);
+            dl->AddRectFilled(ImVec2(p.x + w * r.loRand, y), ImVec2(p.x + w * r.hiRand, y + bh), Col(Th().accent), 2 * m_scale);
+            ImGui::Dummy(ImVec2(w, ImGui::GetTextLineHeight()));
+        }
+        if (r.swLastLo >= 0) row("Keyswitch", KeyRange(r.swLastLo, r.swLastHi) + (r.keyswitchLabel.empty() ? "" : "  " + r.keyswitchLabel));
+        if (r.releaseTrigger) row("Trigger", "on key release");
+        if (!r.onNote) row("Trigger", "by a controller, not by notes");
+        ImGui::EndTable();
+    }
+
+    // the opcodes it was built from: the region's own, then what it inherits; a value set again
+    // closer to the region (or later in the same header) is struck through
+    heading("Opcodes");
+    const int levels[4] = {r.regionBlock, r.groupBlock, r.masterBlock, r.globalBlock};
+    const char* const levelNames[4] = {"region", "group", "master", "global"};
+    if (r.regionBlock >= 0 && r.regionBlock < int(prog->blocks.size()))
+    {
+        const auto& rb = prog->blocks[size_t(r.regionBlock)];
+        ImGui::PushFont(m_fontSmall);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("<region> in %s", fileLine(rb.file, rb.line).c_str());
+        ImGui::PopFont();
+        ImGui::SameLine();
+        if (SmallButton("Open file")) m_openInEditor = rb.file;
+    }
+    std::vector<std::string> seen; // names set closer to the region
+    if (ImGui::BeginTable("##opcodes", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH))
+    {
+        ImGui::TableSetupColumn("Opcode", ImGuiTableColumnFlags_WidthStretch, 1.2f);
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+        ImGui::TableSetupColumn("From", ImGuiTableColumnFlags_WidthFixed);
+        ImGui::TableHeadersRow();
+        for (int li = 0; li < 4; ++li)
+        {
+            const int bi = levels[li];
+            if (bi < 0 || bi >= int(prog->blocks.size())) continue;
+            const auto& block = prog->blocks[size_t(bi)];
+            for (size_t oi = 0; oi < block.opcodes.size(); ++oi)
+            {
+                const auto& op = block.opcodes[oi];
+                const bool dim = std::find(seen.begin(), seen.end(), op.name) != seen.end() ||
+                                 std::any_of(block.opcodes.begin() + std::ptrdiff_t(oi) + 1, block.opcodes.end(),
+                                             [&](const auto& o) { return o.name == op.name; });
+                ImGui::TableNextRow();
+                ImGui::PushID(int(oi));
+                ImGui::PushID(bi);
+                auto strike = [&] {
+                    if (!dim) return;
+                    const ImVec2 r0 = ImGui::GetItemRectMin(), r1 = ImGui::GetItemRectMax();
+                    const float y = std::round((r0.y + r1.y) * 0.5f);
+                    ImGui::GetWindowDrawList()->AddLine(ImVec2(r0.x, y), ImVec2(r1.x, y), Col(Th().textDim));
+                };
+                ImGui::PushStyleColor(ImGuiCol_Text, ColV(dim ? Th().textDim : Th().text, dim ? 0.7f : 1.0f));
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(op.name.c_str());
+                strike();
+                bool hovered = ImGui::IsItemHovered();
+                ImGui::TableNextColumn();
+                ImGui::TextWrapped("%s", op.value.c_str());
+                strike();
+                hovered = hovered || ImGui::IsItemHovered();
+                ImGui::PopStyleColor();
+                ImGui::TableNextColumn();
+                ImGui::TextColored(ColV(li == 0 ? Th().accent : Th().textDim), "%s", levelNames[li]);
+                if (hovered || ImGui::IsItemHovered())
+                    ImGui::SetTooltip("<%s> in %s%s", block.header.c_str(), fileLine(block.file, op.line).c_str(),
+                                      dim ? "\nNot used: set again closer to the region" : "");
+                ImGui::PopID();
+                ImGui::PopID();
+            }
+            for (const auto& op : block.opcodes) seen.push_back(op.name);
+        }
+        ImGui::EndTable();
     }
 }
 

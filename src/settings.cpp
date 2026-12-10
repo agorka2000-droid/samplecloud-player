@@ -39,6 +39,7 @@ std::string SerializeSettings(const Settings& s)
     for (const auto& f : s.sampleFolders) out += "folder=" + f + "\n";
     if (!s.theme.empty()) out += "theme=" + s.theme + "\n";
     if (!s.midiCcMode.empty()) out += "midi_cc_mode=" + s.midiCcMode + "\n";
+    if (s.mappingPage) out += "mapping_page=1\n";
     return out;
 }
 
@@ -63,6 +64,8 @@ Settings ParseSettings(const std::string& text)
             s.theme = value;
         else if (key == "midi_cc_mode")
             s.midiCcMode = value;
+        else if (key == "mapping_page")
+            s.mappingPage = value == "1";
     }
     return s;
 }

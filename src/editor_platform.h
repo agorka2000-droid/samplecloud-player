@@ -16,9 +16,13 @@ std::optional<std::string> PickSfzFile(void* nativeParent, const std::string& in
 /// Native folder picker, modal to nativeParent. Returns a UTF-8 path.
 std::optional<std::string> PickFolder(void* nativeParent, const std::string& title, const std::string& initialUtf8Path);
 
-/// Shows a folder in the file manager.
 /// Shows a folder in the file manager; false if it is not there or could not be opened.
 bool OpenFolder(const std::string& utf8Path);
+
+/// Opens a text file (an .sfz) in a text editor: the file's "edit" handler, or the app that opens
+/// .txt files (Windows); the default text editor (macOS); the file's default app (Linux).
+/// False if it is not there or nothing could be started.
+bool OpenInTextEditor(const std::string& utf8Path);
 
 /// UI font files to try, in order: {regular, semibold}. Missing files fall back to ImGui's default font.
 std::vector<std::filesystem::path> UIFontFiles();

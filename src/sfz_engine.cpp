@@ -160,12 +160,20 @@ void SfzEngine::DoLoad(const std::string& path)
             info.curves = m_synth.getNumCurves();
             info.preloadedSamples = m_synth.getNumPreloadedSamples();
             info.unknownOpcodes = m_synth.getUnknownOpcodes();
+            info.parseMessages = m_synth.getParseMessages();
             for (const auto& kl : m_synth.getKeyLabels()) info.keyLabels.emplace_back(int(kl.first), kl.second);
             if (ok && info.regions > 0)
             {
                 info.status = Status::Ready;
                 const auto summaries = m_synth.getRegionSummaries();
                 info.keyMap = std::make_shared<KeyMap>(BuildKeyMap(summaries, info.keyLabels));
+                auto program = std::make_shared<ProgramMap>();
+                program->regions = summaries;
+                program->blocks = m_synth.getSourceBlocks();
+                for (const auto& b : program->blocks)
+                    if (!b.file.empty() && std::find(program->files.begin(), program->files.end(), b.file) == program->files.end())
+                        program->files.push_back(b.file);
+                info.program = std::move(program);
                 CountSampleFiles(info, summaries, fsPath.parent_path());
             }
             else

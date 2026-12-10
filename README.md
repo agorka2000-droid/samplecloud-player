@@ -68,6 +68,9 @@ for everyone who wants to connect their own.
   your MIDI keyboard; the mapping is saved with the project. The same menu resets to the default.
 - **A keyboard that explains the instrument:** which keys have samples of their own, which are
   retuned neighbours, keyswitches, and per-key tooltips.
+- **A Mapping page** (turn it on in the settings): every zone by key and velocity, one round robin,
+  random slice or keyswitch at a time, and the opcodes of a zone with the header and line each
+  comes from. It opens the .sfz in your text editor and loads it again when you save.
 - **Ten looks**, from a clean dark theme to 70s, 80s and 90s hardware-inspired panels and
   skeuomorphic ones with wood cheeks and glass screens.
 - Built on [sfizz](https://github.com/sfztools/sfizz) (maintained here as a
