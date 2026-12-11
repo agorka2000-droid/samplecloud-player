@@ -724,8 +724,11 @@ namespace
 /// id ("Punchy acoustic kick drum GVFNCH").
 std::string GenerationStem(const sc::Generation& g)
 {
+    std::string prompt = g.prompt;
+    // an instrument's prompt has {note} in it
+    for (size_t at; (at = prompt.find("{note}")) != std::string::npos;) prompt.erase(at, 6);
     std::string words;
-    for (unsigned char c : g.prompt)
+    for (unsigned char c : prompt)
     {
         const bool keep = std::isalnum(c) || c == '-' || c >= 0x80; // letters of any language stay
         if (keep)
@@ -759,6 +762,39 @@ std::string CommentText(std::string s)
 {
     for (char& c : s)
         if (c == '\n' || c == '\r') c = ' ';
+    return s;
+}
+
+/// The file of an instrument's zone `zone`, version `version` (in the folder named like its .sfz)
+std::string ZoneFileName(const sc::GenerationZone& zone, size_t version)
+{
+    std::string note = zone.note.empty() ? std::to_string(zone.key) : zone.note;
+    for (char& c : note)
+        if (c == '#') c = 's';
+    return note + "_" + std::to_string(version + 1) + ".wav";
+}
+
+/// An instrument's .sfz: each zone on its keys at its root, tuned by what it is off; round robins
+/// take turns (seq_length / seq_position). The notes are in the folder `folder` next to it.
+std::string InstrumentSfzText(const sc::Generation& g, const std::string& folder)
+{
+    std::string s;
+    s += "// Generated on sample.cloud with " + CommentText(g.modelName.empty() ? g.model : g.modelName) + "\n";
+    s += "// Prompt: " + CommentText(g.prompt) + "\n";
+    s += "// " + std::to_string(g.zones.size()) + " notes, each the best of several takes\n";
+    s += "// Generation: " + g.id + "\n\n";
+    size_t versions = 1;
+    for (const auto& z : g.zones) versions = std::max(versions, z.audioUrls.size());
+    s += "<global>\nampeg_release=0.3\n";
+    if (versions > 1) s += "seq_length=" + std::to_string(versions) + "\n";
+    for (const auto& z : g.zones)
+        for (size_t r = 0; r < z.audioUrls.size(); ++r)
+        {
+            s += "\n<region> lokey=" + std::to_string(z.lokey) + " hikey=" + std::to_string(z.hikey) + " pitch_keycenter=" + std::to_string(z.key);
+            if (z.cents != 0) s += " tune=" + std::to_string(-z.cents);
+            if (versions > 1) s += " seq_position=" + std::to_string(r + 1);
+            s += "\nsample=" + folder + "/" + ZoneFileName(z, r) + "\n";
+        }
     return s;
 }
 
@@ -866,7 +902,7 @@ void CloudSession::Generate(const sc::GenerationRequest& request)
                 return;
             }
             v.generations.insert(v.generations.begin(), *r);
-            v.genUsage.usedToday++;
+            v.genUsage.usedToday += request.zones ? std::max(1, request.zones->Count()) : 1;
             v.genUsage.pending++;
         });
         if (r) StartGenerationPolling();
@@ -915,14 +951,22 @@ void CloudSession::LoadGeneration(const std::string& id)
     m_genJobs.Post([this, g = *gen] {
         const std::filesystem::path sfz = GenerationSfz(g);
         const std::filesystem::path wav = std::filesystem::path(sfz).replace_extension(".wav");
-        auto r = m_client->DownloadGenerationAudio(g, wav, &m_stopping);
+        // an instrument: its notes into a folder named like the .sfz
+        const std::filesystem::path folder = std::filesystem::path(sfz).replace_extension();
+        sc::Result<void> r;
+        if (g.zones.empty())
+            r = m_client->DownloadGenerationAudio(g, wav, &m_stopping);
+        else
+            for (size_t z = 0; z < g.zones.size() && r; ++z)
+                for (size_t v = 0; v < g.zones[z].audioUrls.size() && r; ++v)
+                    r = m_client->DownloadGenerationZone(g, z, v, folder / sc::PathFromUtf8(ZoneFileName(g.zones[z], v)), &m_stopping);
         std::string error;
         if (r)
         {
             const auto tmp = std::filesystem::path(sfz).concat(".tmp");
             {
                 std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-                out << GenerationSfzText(g, sc::PathToUtf8(wav.filename()));
+                out << (g.zones.empty() ? GenerationSfzText(g, sc::PathToUtf8(wav.filename())) : InstrumentSfzText(g, sc::PathToUtf8(folder.filename())));
                 if (!out) error = "Cannot write " + sc::PathToUtf8(sfz);
             }
             std::error_code ec;

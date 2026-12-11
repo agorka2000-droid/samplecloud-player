@@ -3040,6 +3040,38 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, CloudSession* cp, float
             ImGui::InputTextMultiline("##genLyrics", m_genLyrics, sizeof m_genLyrics, ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 4 + st.FramePadding.y * 2));
             MultilineHint(m_genLyrics, "[Verse] ...");
         }
+        int zoneCount = 0;
+        if (model->instrument)
+        {
+            // the zones: a note every few keys across a range, each the best of several takes
+            static const char* const names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+            auto noteName = [](int m) { return std::string(names[((m % 12) + 12) % 12]) + std::to_string(m / 12 - 1); };
+            label("Notes");
+            ImGui::SetNextItemWidth((ImGui::GetContentRegionAvail().x - st.ItemSpacing.x) * 0.5f);
+            ImGui::SliderInt("##genZoneLow", &m_genZoneLow, 21, 108, noteName(m_genZoneLow).c_str(), ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            ImGui::SliderInt("##genZoneHigh", &m_genZoneHigh, 21, 108, noteName(m_genZoneHigh).c_str(), ImGuiSliderFlags_AlwaysClamp);
+            if (m_genZoneHigh < m_genZoneLow) m_genZoneHigh = m_genZoneLow;
+            label("Every");
+            ImGui::SliderInt("##genZoneStep", &m_genZoneStep, 1, 12, m_genZoneStep == 1 ? "key" : "%d keys", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("A note is generated every this many keys; the keys between play the nearest one.");
+            label("Takes");
+            ImGui::SliderInt("##genCandidates", &m_genCandidates, 1, 8, "%d per note", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+                ImGui::SetTooltip("Each note is generated this many times, and the take that sounds most like the other notes is kept.\nMore takes: the notes match better, the instrument takes longer.");
+            label("Round robin");
+            ImGui::SliderInt("##genRoundRobins", &m_genRoundRobins, 1, 4, m_genRoundRobins == 1 ? "off" : "%d versions", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+                ImGui::SetTooltip("Versions of each note that take turns, so a repeated note doesn't sound the same every time.");
+            zoneCount = (m_genZoneHigh - m_genZoneLow) / std::max(1, m_genZoneStep) + 1;
+            ImGui::PushFont(m_fontSmall);
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextDisabled("%d notes, %s to %s: counts as %d of your daily sounds. {note} in the description becomes each note's name.", zoneCount,
+                                noteName(m_genZoneLow).c_str(), noteName(m_genZoneLow + (zoneCount - 1) * m_genZoneStep).c_str(), zoneCount);
+            ImGui::PopTextWrapPos();
+            ImGui::PopFont();
+        }
         label("Seed");
         ImGui::Checkbox("Fixed##seed", &m_genFixedSeed);
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("The same seed and description give the same sound. Off: a new one every time.");
@@ -3063,6 +3095,10 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, CloudSession* cp, float
             why = "Write the words to sing";
         else if (overDaily)
             why = "You have used today's generations";
+        else if (zoneCount > 32)
+            why = "At most 32 notes: take a larger step or a smaller range";
+        else if (zoneCount > 0 && u.dailyLimit > 0 && u.usedToday + zoneCount > u.dailyLimit)
+            why = "Not enough sounds left today for this many notes";
         else if (overQueue)
             why = "Wait for one of your sounds to finish";
         if (!signedIn)
@@ -3105,6 +3141,7 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, CloudSession* cp, float
                 }
                 if (model->lyrics) rq.lyrics = lyrics;
                 if (m_genFixedSeed) rq.seed = m_genSeed;
+                if (model->instrument) rq.zones = samplecloud::GenerationZones{m_genZoneLow, m_genZoneHigh, m_genZoneStep, m_genCandidates, m_genRoundRobins};
                 m_actions.push_back([cp, rq] { cp->Generate(rq); });
             }
             ImGui::EndDisabled();
@@ -3183,8 +3220,18 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, CloudSession* cp, float
             }
             else if (g.status == "running")
             {
-                const float frac = g.typicalMs > 0 ? std::min(0.97f, float(g.elapsedMs) / float(g.typicalMs)) : -1.0f * float(ImGui::GetTime());
-                ImGui::ProgressBar(frac, ImVec2(-FLT_MIN, 0), g.elapsedMs >= 0 ? FormatSeconds(double(g.elapsedMs) / 1000.0).c_str() : "");
+                if (g.progressTotal > 0)
+                {
+                    // an instrument counts its takes
+                    const std::string text = std::to_string(std::max(0, g.progressDone)) + "/" + std::to_string(g.progressTotal);
+                    ImGui::ProgressBar(float(std::max(0, g.progressDone)) / float(g.progressTotal), ImVec2(-FLT_MIN, 0), text.c_str());
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Takes and round robins made so far");
+                }
+                else
+                {
+                    const float frac = g.typicalMs > 0 ? std::min(0.97f, float(g.elapsedMs) / float(g.typicalMs)) : -1.0f * float(ImGui::GetTime());
+                    ImGui::ProgressBar(frac, ImVec2(-FLT_MIN, 0), g.elapsedMs >= 0 ? FormatSeconds(double(g.elapsedMs) / 1000.0).c_str() : "");
+                }
             }
             else if (g.status == "failed")
             {
@@ -3218,7 +3265,8 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, CloudSession* cp, float
                 }
                 ImGui::EndDisabled();
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
-                    ImGui::SetTooltip(file != v.genFiles.end() ? "Play it across the keyboard" : "Download it and play it across the keyboard");
+                    ImGui::SetTooltip(!g.zones.empty() ? (file != v.genFiles.end() ? "Play the instrument" : "Download its notes and play the instrument")
+                                      : (file != v.genFiles.end() ? "Play it across the keyboard" : "Download it and play it across the keyboard"));
             }
             ImGui::TableNextColumn();
             if (!g.Pending())

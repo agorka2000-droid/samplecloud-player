@@ -246,6 +246,10 @@ private:
     char m_genLyrics[1001] = {};
     bool m_genFixedSeed = false;
     int m_genSeed = 1;
+    // an instrument (GenerationModel::instrument): its zones, MIDI notes
+    int m_genZoneLow = 36, m_genZoneHigh = 84, m_genZoneStep = 3;
+    int m_genCandidates = 4;  ///< takes per zone to choose from
+    int m_genRoundRobins = 1; ///< versions of each note
 
     // Mapping page
     std::shared_ptr<const ProgramMap> m_mapProgram; ///< the program the page shows
