@@ -7,6 +7,10 @@ SampleCloud Player for Linux (x86_64), beta
 2. Rescan plugins in your DAW (Bitwig, Reaper, Ardour and others). The plugin is an instrument:
    "SampleCloud Player" by sample.cloud.
 
+Without a DAW: run the app "SampleCloud Player" from this folder (or copy it to ~/.local/bin/).
+It plays through PipeWire or JACK and takes MIDI keyboards from the ALSA sequencer; pick the
+output, buffer size and keyboards on its settings page (the gear) > "Audio and MIDI settings...".
+
 The editor needs X11 (it runs under XWayland too) and OpenGL 3.2. It needs libcurl 4 and libX11,
 present on most desktops. This is the first Linux build: tell us how it works in your DAW at
 https://github.com/agorka2000-droid/samplecloud-player/issues

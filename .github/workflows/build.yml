@@ -5,8 +5,8 @@ on:
   pull_request:
   workflow_dispatch:
 
-# A tag v<version> also publishes a GitHub release with one zip per platform (CLAP + VST3, and AU
-# on macOS), the files sample.cloud/player offers for download.
+# A tag v<version> also publishes a GitHub release with one zip per platform (CLAP + VST3, AU on
+# macOS, and the standalone app), the files sample.cloud/player offers for download.
 
 jobs:
   build:
@@ -24,7 +24,7 @@ jobs:
 
       - name: Linux packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libx11-dev libgl-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libcurl4-openssl-dev xvfb xauth libgl1-mesa-dri
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libgl-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libcurl4-openssl-dev xvfb xauth libgl1-mesa-dri libpipewire-0.3-dev libjack-jackd2-dev libasound2-dev
 
       - name: Configure
         shell: bash
@@ -63,6 +63,19 @@ jobs:
           ls -l build/gui-*.bmp || true
           exit $status
 
+      - name: Test the standalone app under Xvfb (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # no sound server here: the app must still come up with its editor and keep running
+          status=0
+          SCP_EDITOR_TAB=settings SCP_EDITOR_SCREENSHOT="$PWD/build/gui-standalone.bmp" SCP_EDITOR_SCREENSHOT_FRAME=60 \
+            xvfb-run -a -s "-screen 0 1280x800x24" timeout 15 "build/plugins/SampleCloud Player" > standalone.log 2>&1 || status=$?
+          tail -40 standalone.log
+          echo "::notice title=Linux standalone (exit ${status}, 124 = still running when stopped)::$(tail -15 standalone.log | sed ':a;N;$!ba;s/\n/%0A/g')"
+          test -f build/gui-standalone.bmp || { echo "::error::the standalone drew no frame"; exit 1; }
+          [ "$status" = 124 ] || exit 1
+
       - name: Upload plugins
         uses: actions/upload-artifact@v4
         with:
@@ -78,6 +91,12 @@ jobs:
           mkdir -p "dist/$name"
           # the bundles themselves, not the binaries inside them
           find build/plugins \( -name '*.clap' -o -name '*.vst3' -o -name '*.component' \) -prune -exec cp -R {} "dist/$name/" \;
+          # the standalone app
+          case "$os" in
+            macos) cp -R "$(find build/plugins -maxdepth 2 -name '*.app' | head -1)" "dist/$name/" ;;
+            linux) cp "build/plugins/SampleCloud Player" "dist/$name/" ;;
+            *) cp "$(find build/plugins -name 'SampleCloud Player.exe' | head -1)" "dist/$name/" ;;
+          esac
           cp LICENSE THIRD_PARTY_NOTICES.md "dist/$name/"
           cp "packaging/INSTALL-$os.txt" "dist/$name/INSTALL.txt"
           ls -la "dist/$name"

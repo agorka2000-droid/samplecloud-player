@@ -15,6 +15,8 @@
 #include <memory>
 #include <string>
 
+struct clap_wrapper_standalone_features; // clapwrapper/standalone_features.h
+
 namespace scp
 {
 
@@ -74,6 +76,19 @@ public:
     float KeyVelocity(int key) const { return key >= 0 && key < 128 ? m_keyVelocity[size_t(key)].load(std::memory_order_relaxed) : 0.0f; }
     /// Peak output levels since the last call (linear), for the meter.
     void TakePeaks(float& left, float& right);
+
+    /// Running as the standalone app (clap-wrapper's), not inside a host.
+    bool IsStandalone() const { return m_standalone != nullptr; }
+    /// The standalone's audio and MIDI settings window; false if there is none.
+    bool ShowAudioSettings();
+    /// What the standalone's audio runs at, for the settings page.
+    struct AudioStatus
+    {
+        bool running = false;
+        uint32_t sampleRate = 0, bufferSize = 0;
+        std::string error;
+    };
+    bool StandaloneAudio(AudioStatus& out) const;
 
     double GuiScale() const { return m_guiScale; }
     /// The host, for the editor's run-loop hooks (timer-support, posix-fd-support).
@@ -141,6 +156,7 @@ private:
     const clap_host* m_host = nullptr;
     const clap_host_params* m_hostParams = nullptr;
     const clap_host_state* m_hostState = nullptr;
+    const ::clap_wrapper_standalone_features* m_standalone = nullptr; ///< set in the standalone app
 
     SfzEngine m_engine;
     std::array<std::atomic<double>, kParamCount> m_params;

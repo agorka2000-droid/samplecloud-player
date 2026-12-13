@@ -8,6 +8,9 @@ SampleCloud Player for Windows (64-bit)
    (create the folders if they are missing).
 2. Rescan plugins in your DAW. The plugin is an instrument: "SampleCloud Player" by sample.cloud.
 
+Without a DAW: "SampleCloud Player.exe" is the same instrument as an app; it runs from any folder.
+Pick the sound output and MIDI keyboards in its settings (the gear) > "Audio and MIDI settings...".
+
 The build is not code-signed yet. If Windows SmartScreen warns about the zip, choose
 "More info" > "Run anyway" or unblock the zip in its file properties before extracting.
 

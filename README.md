@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>A free, open-source sampler that plays over a thousand instruments straight from the cloud.</b><br>
-  CLAP and VST3 (and AU on macOS) for Windows, macOS and Linux.
+  CLAP and VST3 (and AU on macOS) for Windows, macOS and Linux, and a standalone app.
 </p>
 
 <p align="center">
@@ -85,6 +85,9 @@ for everyone who wants to connect their own.
   writes the .sfz (and copies the samples, with their authors credited) into My Instruments.
 - **Ten looks**, from a clean dark theme to 70s, 80s and 90s hardware-inspired panels and
   skeuomorphic ones with wood cheeks and glass screens.
+- **A standalone app** for playing without a DAW: the same instrument in its own window, with
+  the sound card, buffer size and MIDI keyboards chosen on the settings page. It opens with the
+  instrument and settings it was closed with.
 - Built on [sfizz](https://github.com/sfztools/sfizz) (maintained here as a
   [fork](https://github.com/agorka2000-droid/sfizz/tree/samplecloud) since upstream was archived),
   native CLAP wrapped to VST3 and AU with [clap-wrapper](https://github.com/free-audio/clap-wrapper),
@@ -98,13 +101,13 @@ for everyone who wants to connect their own.
 
 Get the newest build for your system at **[sample.cloud/player](https://sample.cloud/player)** or
 from [GitHub Releases](https://github.com/agorka2000-droid/samplecloud-player/releases). Each zip
-holds the plugins and an `INSTALL.txt`:
+holds the plugins, the standalone app and an `INSTALL.txt`:
 
-| | Plugins | Copy to |
-|---|---|---|
-| Windows 10/11, 64-bit | CLAP, VST3 | `C:\Program Files\Common Files\CLAP` and `...\VST3` |
-| macOS 10.15+, Apple Silicon and Intel | CLAP, VST3, AU | `~/Library/Audio/Plug-Ins/CLAP`, `.../VST3`, `.../Components` |
-| Linux x86_64 (beta) | CLAP, VST3 | `~/.clap` and `~/.vst3` |
+| | Plugins | Copy to | Standalone app |
+|---|---|---|---|
+| Windows 10/11, 64-bit | CLAP, VST3 | `C:\Program Files\Common Files\CLAP` and `...\VST3` | `SampleCloud Player.exe` (WASAPI, MIDI keyboards) |
+| macOS 10.15+, Apple Silicon and Intel | CLAP, VST3, AU | `~/Library/Audio/Plug-Ins/CLAP`, `.../VST3`, `.../Components` | `SampleCloud Player.app` (Core Audio, Core MIDI) |
+| Linux x86_64 (beta) | CLAP, VST3 | `~/.clap` and `~/.vst3` | `SampleCloud Player` (PipeWire or JACK, ALSA MIDI) |
 
 The builds are not code-signed yet. On macOS clear the quarantine flag once after copying
 (`xattr -dr com.apple.quarantine <plugin>`, the exact command is in `INSTALL.txt`). Searching the
@@ -142,12 +145,15 @@ sudo apt install build-essential cmake git libcurl4-openssl-dev libx11-dev libgl
 ```
 
 (Fedora: `libcurl-devel libX11-devel mesa-libGL-devel`; Arch: `curl libx11 libglvnd`.) Without the
-X11 / OpenGL files the plugin still builds, without an editor. At run time the editor uses the
+X11 / OpenGL files the plugin still builds, without an editor. The standalone app also wants the
+PipeWire, JACK and ALSA headers (`libpipewire-0.3-dev libjack-jackd2-dev libasound2-dev`; the
+libraries are loaded at run time, whichever is there); `-DSCP_BUILD_STANDALONE=OFF` leaves it out. At run time the editor uses the
 host's CLAP timer and fd support (VST3: the host's run loop, through clap-wrapper), `xdg-open` for
 links and folders, and `zenity` or `kdialog` for the file dialogs.
 
 The plugins land in `build/plugins/`: on Windows `CLAP/Release/SampleCloud Player.clap` and the
-bundle `VST3/SampleCloud Player.vst3`. Copy them to `%COMMONPROGRAMFILES%\CLAP` and
+bundle `VST3/SampleCloud Player.vst3`, and the app in
+`Standalone-SampleCloudPlayer_standalone/Release/` (macOS and Linux: `build/plugins/` itself). Copy the plugins to `%COMMONPROGRAMFILES%\CLAP` and
 `%COMMONPROGRAMFILES%\VST3` (macOS: `~/Library/Audio/Plug-Ins/CLAP` and `.../VST3`; Linux:
 `~/.clap` and `~/.vst3`).
 
@@ -162,7 +168,9 @@ scp_test_host "build/plugins/CLAP/Release/SampleCloud Player.clap" --out render.
 Without `--sfz` it writes a small test instrument. It loads the instrument through the plugin's
 saved state, renders a few notes offline into `render.wav`, and checks that they are audible,
 that the Volume parameter mutes, and that the state (path, volume, sample.cloud asset id)
-round-trips. `SCP_EDITOR_TAB=cloud` opens the editor on the sample.cloud tab. `ctest` runs it as `scp_render`.
+round-trips. `SCP_EDITOR_TAB=cloud` opens the editor on the sample.cloud tab (`settings`, `mapping`
+and others open other pages), and `SCP_EDITOR_AUDIO=1` opens the standalone app's audio and MIDI
+settings with the editor. `ctest` runs it as `scp_render`.
 `--gui` opens a window on Windows and on Linux (X11: an X display is needed, e.g.
 `xvfb-run -a scp_test_host ... --gui 4 --screenshot gui.bmp`, which also checks that the editor
 drew something); on macOS the test checks that the editor (cocoa) is built in.

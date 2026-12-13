@@ -330,6 +330,7 @@ private:
     bool m_mapScrollToRow = false; ///< bring the selected zone's row into view once
     int m_mapScrollRow = -1;
     bool m_devMappingPage = false; ///< SCP_EDITOR_TAB=mapping shows the page without the setting
+    bool m_devShowAudio = false;   ///< SCP_EDITOR_AUDIO: open the standalone's audio settings
     std::string m_watchPath;
     std::shared_ptr<const ProgramMap> m_watchProgram;
     std::vector<std::pair<std::string, std::filesystem::file_time_type>> m_watchFiles;

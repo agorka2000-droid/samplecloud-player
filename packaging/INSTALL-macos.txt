@@ -12,5 +12,9 @@ SampleCloud Player for macOS (Apple Silicon and Intel, macOS 10.15 or later)
            ~/Library/Audio/Plug-Ins/Components/"SampleCloud Player.component"
 3. Rescan plugins in your DAW. The plugin is an instrument: "SampleCloud Player" by sample.cloud.
 
+Without a DAW: copy "SampleCloud Player.app" to Applications and clear its flag the same way:
+       xattr -dr com.apple.quarantine /Applications/"SampleCloud Player.app"
+Pick the sound output and MIDI keyboards in its settings (the gear) > "Audio and MIDI settings...".
+
 Source, issues and updates: https://github.com/agorka2000-droid/samplecloud-player
 Instruments: https://sample.cloud

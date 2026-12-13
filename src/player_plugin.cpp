@@ -5,6 +5,8 @@
 #include "plugin_info.h"
 #include "plugin_state.h"
 
+#include <clapwrapper/standalone_features.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -251,7 +253,24 @@ bool PlayerPlugin::Init()
     {
         m_hostParams = static_cast<const clap_host_params*>(m_host->get_extension(m_host, CLAP_EXT_PARAMS));
         m_hostState = static_cast<const clap_host_state*>(m_host->get_extension(m_host, CLAP_EXT_STATE));
+        m_standalone = static_cast<const clap_wrapper_standalone_features*>(m_host->get_extension(m_host, CLAP_WRAPPER_STANDALONE_FEATURES));
     }
+    return true;
+}
+
+bool PlayerPlugin::ShowAudioSettings()
+{
+    return m_standalone && m_standalone->supports_audio_midi_configuration_screen(m_host) && m_standalone->show_audio_midi_configuration_screen(m_host);
+}
+
+bool PlayerPlugin::StandaloneAudio(AudioStatus& out) const
+{
+    clap_wrapper_standalone_audio_status s{};
+    if (!m_standalone || !m_standalone->get_audio_status(m_host, &s)) return false;
+    out.running = s.running;
+    out.sampleRate = s.sample_rate;
+    out.bufferSize = s.buffer_size;
+    out.error = s.last_error;
     return true;
 }
 

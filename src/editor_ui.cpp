@@ -183,6 +183,8 @@ EditorUi::EditorUi(PlayerPlugin& plugin, void* nativeWindow) : m_plugin(plugin),
         }
     }
     if (const char* theme = std::getenv("SCP_EDITOR_THEME")) UseTheme(theme);
+    // the standalone's audio and MIDI settings, opened with the first frame
+    m_devShowAudio = std::getenv("SCP_EDITOR_AUDIO") != nullptr;
     // files as if dropped on the window, separated by '|'
     if (const char* drop = std::getenv("SCP_EDITOR_DROP"))
     {
@@ -395,6 +397,11 @@ void EditorUi::RunDeferredActions()
 {
     if (m_importJob && m_importJob->finished) FinishCreate();
     TakeCloudSamples();
+    if (m_devShowAudio)
+    {
+        m_devShowAudio = false;
+        m_plugin.ShowAudioSettings();
+    }
     if (!m_openUrl.empty())
     {
         platform::OpenUrl(m_openUrl.c_str());
@@ -3417,6 +3424,27 @@ void EditorUi::DrawSettings()
     ImGui::BeginChild("##settingsBody", ImVec2(0, -footH), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleVar();
     skin::PanelBackground(st.ChildRounding, m_scale);
+
+    // --- the standalone app: its sound card and MIDI inputs ---
+    if (m_plugin.IsStandalone())
+    {
+        heading("Audio and MIDI");
+        if (AccentButton("Audio and MIDI settings...") && !m_plugin.ShowAudioSettings())
+            m_settingsError = "This build cannot show the audio settings.";
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        PlayerPlugin::AudioStatus a;
+        if (m_plugin.StandaloneAudio(a))
+        {
+            if (a.running)
+                ImGui::TextDisabled("Playing at %u Hz, %u samples a block (%.1f ms).", a.sampleRate, a.bufferSize,
+                                    a.sampleRate ? 1000.0 * double(a.bufferSize) / double(a.sampleRate) : 0.0);
+            else
+                ImGui::TextColored(ColV(Th().warn), "No sound: %s", a.error.empty() ? "no output device is open." : a.error.c_str());
+        }
+        note("The output device, sample rate and buffer size, and the MIDI keyboards to play from. The instrument and its "
+             "settings come back the next time the app starts.");
+    }
 
     // --- theme: a card per theme with its colors; a click applies it ---
     heading("Theme");

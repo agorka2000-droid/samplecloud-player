@@ -5,6 +5,7 @@
 #   SampleCloudPlayer-impl   static library with the whole plugin (CLAP API)
 #   SampleCloudPlayer_clap   SampleCloud Player.clap
 #   SampleCloudPlayer_vst3   SampleCloud Player.vst3
+#   SampleCloudPlayer_standalone   the app: SampleCloud Player.exe / .app / SampleCloud Player
 #   scp_test_host            renders notes through the built .clap into a WAV (ctest: scp_render)
 
 cmake_minimum_required(VERSION 3.21)
@@ -145,6 +146,17 @@ set(SCP_FORMATS CLAP VST3)
 if(APPLE)
     list(APPEND SCP_FORMATS AUV2)
 endif()
+# The standalone app: clap-wrapper's host around the same plugin, with the platform's audio and
+# MIDI (WASAPI and WinMM, CoreAudio and CoreMIDI, PipeWire / JACK and the ALSA sequencer).
+option(SCP_BUILD_STANDALONE "Build the standalone app" ON)
+set(SCP_STANDALONE_ARGS)
+if(SCP_BUILD_STANDALONE)
+    set(SCP_STANDALONE_ARGS
+        STANDALONE_CONFIGURATIONS standalone "${SCP_NAME}" "${SCP_ID}"
+        STANDALONE_WINDOW_SIZE "1120x640"
+        STANDALONE_BACKGROUND_COLOR "#0D1015"
+        STANDALONE_MACOS_APP_CATEGORY "public.app-category.music")
+endif()
 
 make_clapfirst_plugins(
     TARGET_NAME SampleCloudPlayer
@@ -161,8 +173,9 @@ make_clapfirst_plugins(
     AUV2_MANUFACTURER_CODE "SmCl"
     AUV2_SUBTYPE_CODE "ScPl"
     AUV2_INSTRUMENT_TYPE "aumu"
+    ${SCP_STANDALONE_ARGS}
 )
-foreach(t SampleCloudPlayer_clap SampleCloudPlayer_vst3 SampleCloudPlayer_auv2 SampleCloudPlayer_all)
+foreach(t SampleCloudPlayer_clap SampleCloudPlayer_vst3 SampleCloudPlayer_auv2 SampleCloudPlayer_standalone SampleCloudPlayer_all)
     if(TARGET ${t})
         set_target_properties(${t} PROPERTIES FOLDER plugin)
     endif()
