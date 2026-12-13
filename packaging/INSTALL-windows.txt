@@ -10,6 +10,8 @@ SampleCloud Player for Windows (64-bit)
 
 Without a DAW: "SampleCloud Player.exe" is the same instrument as an app; it runs from any folder.
 Pick the sound output and MIDI keyboards in its settings (the gear) > "Audio and MIDI settings...".
+It can open with an instrument: "SampleCloud Player.exe" piano.sfz, or a name from your downloads
+and instrument folders: "SampleCloud Player.exe" "Grand Piano".
 
 The build is not code-signed yet. If Windows SmartScreen warns about the zip, choose
 "More info" > "Run anyway" or unblock the zip in its file properties before extracting.

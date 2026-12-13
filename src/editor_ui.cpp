@@ -2058,7 +2058,9 @@ void EditorUi::DrawInstrumentDisplay(const SfzEngine::Info& info, const std::str
     // line 2: who made it and under what terms, with links to them
     const std::string sep = "  \xC2\xB7  ";
     std::vector<Piece> credits;
-    if (!loaded)
+    if (!m_plugin.StartupNote().empty())
+        credits.push_back({Ellipsize(m_plugin.StartupNote(), maxW), {}, Th().warn, nullptr, {}});
+    else if (!loaded)
         credits.push_back({"Open an .sfz file, drop one on the window, or pick one on the Browse page", {}, textCol, nullptr, {}});
     else if (info.status == SfzEngine::Status::Failed)
         credits.push_back({Ellipsize(info.error + (assetId.empty() ? std::string() : " - not in this library yet? Download it again."), maxW), {}, Th().error, nullptr, {}});

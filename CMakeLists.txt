@@ -78,6 +78,8 @@ set(SCP_SOURCES
     src/params.cpp
     src/params.h
     src/player_plugin.cpp
+    src/startup_args.cpp
+    src/startup_args.h
     src/player_plugin.h
     src/plugin_entry.cpp
     src/plugin_entry.h

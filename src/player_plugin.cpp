@@ -4,6 +4,8 @@
 #include "editor_window.h"
 #include "plugin_info.h"
 #include "plugin_state.h"
+#include "settings.h"
+#include "startup_args.h"
 
 #include <clapwrapper/standalone_features.h>
 
@@ -254,6 +256,20 @@ bool PlayerPlugin::Init()
         m_hostParams = static_cast<const clap_host_params*>(m_host->get_extension(m_host, CLAP_EXT_PARAMS));
         m_hostState = static_cast<const clap_host_state*>(m_host->get_extension(m_host, CLAP_EXT_STATE));
         m_standalone = static_cast<const clap_wrapper_standalone_features*>(m_host->get_extension(m_host, CLAP_WRAPPER_STANDALONE_FEATURES));
+    }
+    // the standalone app opened with an instrument: a file or a name (a host's own arguments are its own)
+    if (m_standalone)
+    {
+        std::vector<std::string> roots{EffectiveLibraryRoot()};
+        for (const auto& f : GetSettings().sampleFolders)
+            if (std::find(roots.begin(), roots.end(), f) == roots.end()) roots.push_back(f);
+        const StartupPatch patch = FindStartupPatch(ProcessArguments(), roots);
+        m_startupNote = patch.note;
+        if (!patch.path.empty())
+        {
+            m_startupPatch = patch.path;
+            m_engine.RequestLoad(patch.path);
+        }
     }
     return true;
 }
@@ -909,6 +925,7 @@ void PlayerPlugin::MarkDirty()
 
 void PlayerPlugin::LoadSfz(const std::string& utf8Path, const std::string& assetId)
 {
+    m_startupNote.clear();
     m_assetId = utf8Path.empty() ? std::string() : assetId;
     m_engine.RequestLoad(utf8Path);
     MarkDirty();
@@ -970,6 +987,14 @@ bool PlayerPlugin::StateLoad(const clap_istream* stream)
         m_ccParam[size_t(cc)].store(int(p->id), std::memory_order_release);
     }
     m_assetId = s.assetId;
+    // the standalone restores its last session after init(): the instrument from the command line
+    // stays, the rest of the session (volume, effects, MIDI learn) comes back
+    if (!m_startupPatch.empty())
+    {
+        s.sfzPath = std::move(m_startupPatch);
+        m_startupPatch.clear();
+        m_assetId.clear();
+    }
     if (s.sfzPath != m_engine.RequestedPath()) m_engine.RequestLoad(s.sfzPath);
     if (m_hostParams) m_hostParams->rescan(m_host, CLAP_PARAM_RESCAN_VALUES);
     return true;
@@ -988,6 +1013,7 @@ bool PlayerPlugin::GuiCreate(const char* api, bool isFloating)
 {
     if (isFloating || !api || !EditorWindow::PlatformApi() || std::strcmp(api, EditorWindow::PlatformApi()) != 0) return false;
     if (m_editor) return true;
+    m_startupPatch.clear(); // the session is restored by now; a state opened later is all its own
     uint32_t w = 0, h = 0;
     GuiGetSize(&w, &h);
     m_editor = EditorWindow::Create(*this, w, h, m_guiScale);

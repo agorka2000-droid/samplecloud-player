@@ -10,6 +10,8 @@ SampleCloud Player for Linux (x86_64), beta
 Without a DAW: run the app "SampleCloud Player" from this folder (or copy it to ~/.local/bin/).
 It plays through PipeWire or JACK and takes MIDI keyboards from the ALSA sequencer; pick the
 output, buffer size and keyboards on its settings page (the gear) > "Audio and MIDI settings...".
+It can open with an instrument: ./"SampleCloud Player" piano.sfz, or a name from your downloads
+and instrument folders: ./"SampleCloud Player" "Grand Piano".
 
 The editor needs X11 (it runs under XWayland too) and OpenGL 3.2. It needs libcurl 4 and libX11,
 present on most desktops. This is the first Linux build: tell us how it works in your DAW at

@@ -87,7 +87,9 @@ for everyone who wants to connect their own.
   skeuomorphic ones with wood cheeks and glass screens.
 - **A standalone app** for playing without a DAW: the same instrument in its own window, with
   the sound card, buffer size and MIDI keyboards chosen on the settings page. It opens with the
-  instrument and settings it was closed with.
+  instrument and settings it was closed with, or with the one named on its command line: a file
+  (`"SampleCloud Player" piano.sfz`) or a name found in the downloads folder and the folders with
+  instruments (`"SampleCloud Player" "Grand Piano"`; a part of the name will do).
 - Built on [sfizz](https://github.com/sfztools/sfizz) (maintained here as a
   [fork](https://github.com/agorka2000-droid/sfizz/tree/samplecloud) since upstream was archived),
   native CLAP wrapped to VST3 and AU with [clap-wrapper](https://github.com/free-audio/clap-wrapper),

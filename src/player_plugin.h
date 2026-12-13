@@ -89,6 +89,8 @@ public:
         std::string error;
     };
     bool StandaloneAudio(AudioStatus& out) const;
+    /// Why the instrument named on the standalone's command line is not loaded; cleared by the next load.
+    const std::string& StartupNote() const { return m_startupNote; }
 
     double GuiScale() const { return m_guiScale; }
     /// The host, for the editor's run-loop hooks (timer-support, posix-fd-support).
@@ -156,6 +158,8 @@ private:
     const clap_host* m_host = nullptr;
     const clap_host_params* m_hostParams = nullptr;
     const clap_host_state* m_hostState = nullptr;
+    std::string m_startupPatch; ///< from the command line, until the saved session is restored over it
+    std::string m_startupNote;
     const ::clap_wrapper_standalone_features* m_standalone = nullptr; ///< set in the standalone app
 
     SfzEngine m_engine;
