@@ -90,6 +90,37 @@ KeyMap BuildKeyMap(const std::vector<sfz::Sfizz::RegionSummary>& regions, const 
     }
     for (const auto& [key, label] : keyLabels)
         if (key >= 0 && key < 128) map.keys[size_t(key)].label = label;
+
+    // the key ranges of the note regions (velocity layers and round robins share one), packed in
+    // rows: a range goes on the first row it doesn't overlap
+    std::map<std::pair<int, int>, int> ranges; // (lo, hi) -> root
+    for (const auto& r : regions)
+    {
+        if (!r.onNote || r.releaseTrigger || r.loKey > r.hiKey || r.loKey > 127) continue;
+        const int hi = std::min<int>(r.hiKey, 127);
+        const int root = r.keyCenter >= r.loKey && r.keyCenter <= hi ? int(r.keyCenter) : -1;
+        auto it = ranges.find({int(r.loKey), hi});
+        if (it == ranges.end())
+            ranges.emplace(std::make_pair(int(r.loKey), hi), root);
+        else if (it->second < 0)
+            it->second = root;
+    }
+    std::vector<int> rowEnd; // last key of each row
+    for (const auto& [range, root] : ranges)
+    {
+        KeySpan s;
+        s.lo = range.first;
+        s.hi = range.second;
+        s.root = root;
+        size_t row = 0;
+        while (row < rowEnd.size() && rowEnd[row] >= s.lo) ++row;
+        if (row >= size_t(KeyMap::kMaxSpanRows)) row = size_t(KeyMap::kMaxSpanRows) - 1;
+        if (row >= rowEnd.size()) rowEnd.push_back(s.hi);
+        rowEnd[row] = std::max(rowEnd[row], s.hi);
+        s.row = int(row);
+        map.spans.push_back(s);
+    }
+    map.spanRows = int(rowEnd.size());
     return map;
 }
 

@@ -8,6 +8,7 @@
 #include "params.h"
 #include "player_plugin.h"
 #include "plugin_info.h"
+#include "sample_wave.h"
 #include "settings.h"
 #include "skin.h"
 #include "theme.h"
@@ -150,6 +151,9 @@ EditorUi::EditorUi(PlayerPlugin& plugin, void* nativeWindow) : m_plugin(plugin),
 {
     // Development aid: open on the sample.cloud tab (screenshots from the test host).
     UseTheme(GetSettings().theme);
+    m_samplePanel = GetSettings().mapSamplePanel;
+    m_followPlaying = GetSettings().mapFollowPlaying;
+    m_waves = std::make_unique<SampleWaveCache>();
     // Development aids for screenshots from the test host: a page, a theme (not saved).
     if (const char* tab = std::getenv("SCP_EDITOR_TAB"))
     {
@@ -185,6 +189,16 @@ EditorUi::EditorUi(PlayerPlugin& plugin, void* nativeWindow) : m_plugin(plugin),
     if (const char* theme = std::getenv("SCP_EDITOR_THEME")) UseTheme(theme);
     // the standalone's audio and MIDI settings, opened with the first frame
     m_devShowAudio = std::getenv("SCP_EDITOR_AUDIO") != nullptr;
+    // keys played and held once the instrument has loaded, "60" or "60,64,67" (MIDI numbers)
+    if (const char* play = std::getenv("SCP_EDITOR_PLAY"))
+        for (const char* p = play; *p;)
+        {
+            char* end = nullptr;
+            const long k = std::strtol(p, &end, 10);
+            if (end == p) break;
+            if (k >= 0 && k <= 127) m_devPlayKeys.push_back(int(k));
+            p = *end == ',' ? end + 1 : end;
+        }
     // files as if dropped on the window, separated by '|'
     if (const char* drop = std::getenv("SCP_EDITOR_DROP"))
     {
@@ -721,6 +735,11 @@ float EditorUi::Tracking() const { return 0.9f * m_scale; }
 
 void EditorUi::Frame()
 {
+    if (!m_devPlayKeys.empty() && m_plugin.Engine().GetInfo().status == SfzEngine::Status::Ready && ImGui::GetTime() > 1.0)
+    {
+        for (int k : m_devPlayKeys) m_plugin.PlayNoteFromUi(k, 0.8f);
+        m_devPlayKeys.clear();
+    }
     // Development aid for the test host: a mouse drag "x0,y0,x1,y1[,alt[,hold]]" (window pixels)
     // once the program has loaded, over a few frames; hold: not let go, for a screenshot.
     if (static const char* drag = std::getenv("SCP_EDITOR_DRAG"); drag && m_devDragStep < 40)
@@ -1695,9 +1714,10 @@ std::string NoteName(int key)
 
 void EditorUi::DrawKeyboard(const KeyMap* map, float height)
 {
-    // a strip that shows the range over the keys, the keys, octave names under them; the rest is in
-    // the tooltips
-    const float stripH = 5 * m_scale, stripGap = 4 * m_scale;
+    // lines over the keys (one per sample: the keys it is stretched over, a dot on the key it was
+    // recorded on), the keys, octave names under them; the rest is in the tooltips
+    const float spanRowH = 8 * m_scale;
+    const float stripH = spanRowH * float(std::max(1, map ? map->spanRows : 0)), stripGap = 2 * m_scale;
     const float namesH = m_fontSmall->FontSize + 2 * m_scale;
     const float kbH = std::max(48.0f * m_scale, height - stripH - stripGap - namesH);
     // between wood or metal cheeks the keys run from cheek to cheek, over the window's side padding
@@ -1787,22 +1807,67 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
         m_mouseKey = -1;
     }
 
-    // the range strip: bright where a sample was recorded, dimmer where a neighbour's is retuned,
-    // amber for keyswitches
-    dl->AddRectFilled(ImVec2(stripX0, s0.y), ImVec2(stripX1, s0.y + stripH), Col(Th().screen), 2 * m_scale);
+    // the sample lines: |---*---| over the keys a sample plays on, the dot on the key it was
+    // recorded on; amber lines over keyswitches. Each key owns the space halfway to its neighbours.
+    auto centerX = [&](int k) { return keyX[size_t(k)] + (IsBlack(k) ? bw : ww) * 0.5f; };
+    auto edgeL = [&](int k) { return k <= lo ? std::max(keyX[size_t(lo)], stripX0) : (centerX(k - 1) + centerX(k)) * 0.5f; };
+    auto edgeR = [&](int k) { return k >= hi ? std::min(keyX[size_t(hi)] + ww, stripX1) : (centerX(k) + centerX(k + 1)) * 0.5f; };
+    const KeySpan* spanUnder = nullptr;
+    int switchUnder = -1;
+    auto bracket = [&](float x0, float x1, float y, ImU32 c) {
+        const float t = 3.0f * m_scale;
+        dl->AddLine(ImVec2(x0, y), ImVec2(x1, y), c, 2.0f * m_scale);
+        dl->AddLine(ImVec2(x0, y - t), ImVec2(x0, y + t), c, 2.0f * m_scale);
+        dl->AddLine(ImVec2(x1, y - t), ImVec2(x1, y + t), c, 2.0f * m_scale);
+    };
+    const float gap = 1.5f * m_scale;
     if (map)
-        for (int pass = 0; pass < 2; ++pass)
-            for (int k = lo; k <= hi; ++k)
-            {
-                if (IsBlack(k) != (pass == 1)) continue;
-                const KeyInfo& ki = map->keys[size_t(k)];
-                if (ki.regions <= 0 && !ki.keyswitch) continue;
-                const float x = keyX[size_t(k)], w = IsBlack(k) ? bw : ww;
-                const ImU32 c = ki.keyswitch ? Col(Th().warn) : Col(Th().screenLine, ki.ownSample ? 1.0f : 0.4f);
-                dl->AddRectFilled(ImVec2(std::max(x + 0.5f, stripX0), s0.y + 1), ImVec2(std::min(x + w - 0.5f, stripX1), s0.y + stripH - 1), c);
-            }
+    {
+        for (const KeySpan& s : map->spans)
+        {
+            if (s.hi < lo || s.lo > hi) continue;
+            const int k0 = std::max(s.lo, lo), k1 = std::min(s.hi, hi);
+            const float x0 = edgeL(k0) + gap, x1 = std::max(edgeR(k1) - gap, x0 + 1);
+            const float y = s0.y + spanRowH * (float(s.row) + 0.5f);
+            const bool over = stripHovered && mouse.x >= x0 - gap && mouse.x < x1 + gap && mouse.y >= y - spanRowH * 0.5f && mouse.y < y + spanRowH * 0.5f;
+            if (over) spanUnder = &s;
+            const ImU32 c = over ? Col(Th().accent) : Col(Th().textDim);
+            bracket(x0, x1, y, c);
+            if (s.root >= k0 && s.root <= k1) dl->AddCircleFilled(ImVec2(centerX(s.root), y), 3.0f * m_scale, over ? Col(Th().accent) : Col(Th().text));
+        }
+        for (int k = lo; k <= hi; ++k)
+        {
+            if (!map->keys[size_t(k)].keyswitch || (k > lo && map->keys[size_t(k - 1)].keyswitch)) continue;
+            int e = k;
+            while (e < hi && map->keys[size_t(e + 1)].keyswitch) ++e;
+            const float x0 = edgeL(k) + gap, x1 = std::max(edgeR(e) - gap, x0 + 1), y = s0.y + spanRowH * 0.5f;
+            bracket(x0, x1, y, Col(Th().warn));
+            if (stripHovered && mouse.x >= x0 - gap && mouse.x < x1 + gap) switchUnder = k;
+        }
+    }
     if (stripHovered)
-        ImGui::SetTooltip("The keys this program plays:\nbright - a sample recorded on the key\ndim - a neighbouring key's sample, retuned\namber - a keyswitch");
+    {
+        if (spanUnder)
+        {
+            const int n = spanUnder->hi - spanUnder->lo + 1;
+            std::string t = spanUnder->lo == spanUnder->hi ? NoteName(spanUnder->lo) + ": one key"
+                                                           : NoteName(spanUnder->lo) + " - " + NoteName(spanUnder->hi) + ": " + std::to_string(n) + " keys";
+            if (spanUnder->root >= 0)
+                t += std::string(n > 1 ? " play" : " plays") + " the sample recorded on " + NoteName(spanUnder->root) + " (the dot)" +
+                     (n > 1 ? ", retuned for the others" : "");
+            else
+                t += n > 1 ? " play one sample" : " plays one sample";
+            const KeyInfo& ki = map->keys[size_t(std::clamp(spanUnder->root >= 0 ? spanUnder->root : spanUnder->lo, 0, 127))];
+            if (ki.velocityLayers > 1) t += "\n" + std::to_string(ki.velocityLayers) + " velocity layers";
+            if (ki.roundRobins > 1) t += (ki.velocityLayers > 1 ? ", " : "\n") + std::to_string(ki.roundRobins) + " round robins";
+            ImGui::SetTooltip("%s", t.c_str());
+        }
+        else if (switchUnder >= 0)
+            ImGui::SetTooltip("Keyswitches: these keys pick which sounds play");
+        else
+            ImGui::SetTooltip("Each line is one sample and the keys it plays on; the dot is the key it was recorded on.\n"
+                              "Amber: keyswitches.");
+    }
 
     // colors: a normal key plays, a dark one is silent; amber = keyswitch; green = down
     auto fill = [&](int k) -> uint32_t {
@@ -3755,6 +3820,16 @@ void EditorUi::DrawMapping()
             for (const auto& r : prog->regions) m_mapGroupOrdinalByBlock.emplace(r.groupBlock, int(m_mapGroupOrdinalByBlock.size()));
             for (const auto& r : prog->regions) m_mapGroupOrdinal.push_back(m_mapGroupOrdinalByBlock[r.groupBlock]);
         }
+        m_mapRegionById.clear();
+        if (prog)
+            for (size_t i = 0; i < prog->regions.size(); ++i)
+            {
+                const int id = prog->regions[i].id;
+                if (id < 0 || id > 1000000) continue;
+                if (size_t(id) >= m_mapRegionById.size()) m_mapRegionById.resize(size_t(id) + 1, -1);
+                m_mapRegionById[size_t(id)] = int(i);
+            }
+        m_mapVoices.clear();
         m_mapTree = prog ? BuildTree(*prog) : std::vector<TreeNode>{};
         m_mapRegionNode.assign(prog ? prog->regions.size() : 0, -1);
         for (size_t i = 0; i < m_mapTree.size(); ++i)
@@ -3775,6 +3850,8 @@ void EditorUi::DrawMapping()
         if (m_mapChoice.articulation >= int(m_mapAxes.articulations.size())) m_mapChoice.articulation = -1;
         if (!m_mapAxes.releases) m_mapChoice.releases = false;
     }
+
+    TrackPlayingZones(info);
 
     // --- the toolbar: the file, its buttons ---
     {
@@ -3969,7 +4046,14 @@ void EditorUi::DrawMapping()
     // --- the zone map on the left, the details on the right ---
     const float detailW = m_mapSoundTab ? std::clamp(ImGui::GetContentRegionAvail().x * 0.42f, 330.0f * m_scale, 520.0f * m_scale)
                                         : std::clamp(ImGui::GetContentRegionAvail().x * 0.36f, 260.0f * m_scale, 440.0f * m_scale);
-    const float bodyH = ImGui::GetContentRegionAvail().y;
+    // the sample under them
+    float bodyH = ImGui::GetContentRegionAvail().y;
+    float panelH = 0;
+    if (prog)
+    {
+        panelH = m_samplePanel ? std::clamp(bodyH * 0.34f, 130.0f * m_scale, 230.0f * m_scale) : ImGui::GetFrameHeight() + 10 * m_scale + 2;
+        bodyH = std::max(140.0f * m_scale, bodyH - panelH - st.ItemSpacing.y);
+    }
     ImGui::BeginChild("##map", ImVec2(ImGui::GetContentRegionAvail().x - detailW - st.ItemSpacing.x, bodyH), ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     if (m_mapView == 2)
@@ -3999,6 +4083,7 @@ void EditorUi::DrawMapping()
     else
         DrawZoneDetails(info);
     ImGui::EndChild();
+    if (prog) DrawSamplePanel(info, panelH);
 }
 
 void EditorUi::DrawZoneMap(const SfzEngine::Info& info)
@@ -4124,6 +4209,14 @@ void EditorUi::DrawZoneMap(const SfzEngine::Info& info)
             dl->AddTriangleFilled(ImVec2(cx - s, p1.y), ImVec2(cx + s, p1.y), ImVec2(cx, p1.y - s * 1.4f), Col(c, 0.95f));
         }
     }
+    // zones sounding now: lit
+    for (const Zone& z : zones)
+        if (std::any_of(m_mapVoices.begin(), m_mapVoices.end(), [&](const MapVoice& v) { return v.region == z.region; }))
+        {
+            const ImVec2 p0(z.p0.x + inset, z.p0.y + inset), p1(z.p1.x - inset, z.p1.y - inset);
+            dl->AddRectFilled(p0, p1, Col(Th().accent, 0.22f), 2 * m_scale);
+            dl->AddRect(p0, p1, Col(Th().accent, 0.8f), 2 * m_scale, 0, 1.5f * m_scale);
+        }
     // how many zones share a place, in its corner
     ImGui::PushFont(m_fontSmall);
     for (const auto& [key, n] : stacks)
@@ -4403,6 +4496,515 @@ void EditorUi::DrawZoneMap(const SfzEngine::Info& info)
     for (int k = lo; k <= hi; ++k)
         if (k % 12 == 0) dl->AddText(ImVec2(keyX(k) + 2 * m_scale, k1.y + 1 * m_scale), Col(Th().textDim), NoteName(k).c_str());
     ImGui::PopFont();
+}
+
+namespace
+{
+/// The file a region plays, as sfizz finds it: next to the .sfz unless the path is absolute.
+std::string SampleFilePath(const std::string& sfzPath, const std::string& sample)
+{
+    const std::filesystem::path rel = FsPath(sample);
+    const std::filesystem::path p = rel.is_absolute() ? rel : FsPath(sfzPath).parent_path() / rel;
+    const auto u8 = p.u8string();
+    return std::string(u8.begin(), u8.end());
+}
+
+/// Whether the .sfz sets the region's loop itself (else it comes from the sample file).
+bool LoopSetInSfz(const ProgramMap& prog, const sfz::Sfizz::RegionSummary& r)
+{
+    for (int b : {r.globalBlock, r.masterBlock, r.groupBlock, r.regionBlock})
+    {
+        if (b < 0 || size_t(b) >= prog.blocks.size()) continue;
+        for (const auto& o : prog.blocks[size_t(b)].opcodes)
+            if (o.name == "loop_start" || o.name == "loopstart" || o.name == "loop_end" || o.name == "loopend") return true;
+    }
+    return false;
+}
+
+std::string Seconds(double s)
+{
+    char buf[32];
+    if (s < 10)
+        std::snprintf(buf, sizeof buf, "%.3f s", s);
+    else if (s < 100)
+        std::snprintf(buf, sizeof buf, "%.2f s", s);
+    else
+        std::snprintf(buf, sizeof buf, "%d:%04.1f", int(s / 60), std::fmod(s, 60.0));
+    return buf;
+}
+
+bool Loops(const sfz::Sfizz::RegionSummary& r) { return (r.loopMode == 2 || r.loopMode == 3) && r.loopEnd > r.loopStart; }
+} // namespace
+
+void EditorUi::SelectZone(int region)
+{
+    const ProgramMap* prog = m_mapProgram.get();
+    if (!prog || region < 0 || region >= int(prog->regions.size())) return;
+    m_mapSelected = region;
+    m_mapScrollToRow = true;
+    m_mapRevealNode = true;
+    const auto& r = prog->regions[size_t(region)];
+    LayerChoice& c = m_mapChoice;
+    if (m_mapAxes.releases) c.releases = r.releaseTrigger;
+    if (RegionInChoice(r, m_mapAxes, c)) return;
+    // the round, the random slice and the articulation it plays in, else all of them
+    if (c.round >= 0 && r.sequenceLength > 1) c.round = int(r.sequencePosition) - 1;
+    if (c.random >= 0)
+    {
+        c.random = -1;
+        for (size_t i = 0; i < m_mapAxes.randoms.size(); ++i)
+        {
+            const float v = (m_mapAxes.randoms[i].first + m_mapAxes.randoms[i].second) * 0.5f;
+            if (v >= r.loRand && v < r.hiRand)
+            {
+                c.random = int(i);
+                break;
+            }
+        }
+    }
+    if (c.articulation >= 0 && r.swLastLo >= 0)
+    {
+        c.articulation = -1;
+        for (size_t i = 0; i < m_mapAxes.articulations.size(); ++i)
+            if (r.swLastLo <= m_mapAxes.articulations[i].hi && r.swLastHi >= m_mapAxes.articulations[i].lo)
+            {
+                c.articulation = int(i);
+                break;
+            }
+    }
+    if (!RegionInChoice(r, m_mapAxes, c)) c.round = c.random = c.articulation = -1;
+}
+
+void EditorUi::TrackPlayingZones(const SfzEngine::Info& info)
+{
+    const ProgramMap* prog = info.program.get();
+    m_mapVoices.clear();
+    if (!prog || info.status != SfzEngine::Status::Ready) return;
+    std::vector<PlayerPlugin::ShownVoice> voices;
+    m_plugin.PlayingVoices(voices);
+    for (const auto& v : voices)
+    {
+        const int id = v.voice.regionId;
+        const int idx = id >= 0 && size_t(id) < m_mapRegionById.size() ? m_mapRegionById[size_t(id)] : -1;
+        if (idx < 0 || idx >= int(prog->regions.size())) continue;
+        m_mapVoices.push_back({idx, v.voice.position, v.voice.note, v.voice.released, v.started});
+    }
+    std::stable_sort(m_mapVoices.begin(), m_mapVoices.end(), [](const MapVoice& x, const MapVoice& y) { return x.started > y.started; });
+
+    // a new note (release samples don't count): Follow selects a zone it plays
+    uint64_t newest = 0;
+    int note = -1;
+    for (const auto& v : m_mapVoices)
+        if (v.started > m_followStamp && v.started > newest && !prog->regions[size_t(v.region)].releaseTrigger)
+        {
+            newest = v.started;
+            note = v.note;
+        }
+    if (!newest) return;
+    m_followStamp = newest;
+    if (!m_followPlaying || m_zoneDrag) return;
+    std::vector<int> hit;
+    for (const auto& v : m_mapVoices)
+        if (v.started == newest && v.note == note && !prog->regions[size_t(v.region)].releaseTrigger) hit.push_back(v.region);
+    if (hit.empty() || std::find(hit.begin(), hit.end(), m_mapSelected) != hit.end()) return;
+    // more than one zone (layers): one of the group being looked at, else the first
+    std::sort(hit.begin(), hit.end());
+    int pick = hit.front();
+    if (m_mapSelected >= 0 && m_mapSelected < int(prog->regions.size()))
+    {
+        const int group = prog->regions[size_t(m_mapSelected)].groupBlock;
+        for (int h : hit)
+            if (prog->regions[size_t(h)].groupBlock == group)
+            {
+                pick = h;
+                break;
+            }
+    }
+    SelectZone(pick);
+}
+
+void EditorUi::DrawSamplePanel(const SfzEngine::Info& info, float height)
+{
+    const ProgramMap* prog = info.program.get();
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * m_scale, 5 * m_scale));
+    ImGui::BeginChild("##sample", ImVec2(0, height), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const sfz::Sfizz::RegionSummary* r =
+        prog && m_mapSelected >= 0 && m_mapSelected < int(prog->regions.size()) ? &prog->regions[size_t(m_mapSelected)] : nullptr;
+
+    // the wave of the selected zone's sample
+    std::shared_ptr<const SampleWave> wave;
+    SampleWaveCache::State waveState = SampleWaveCache::State::Failed;
+    std::string waveError, path;
+    const bool missing = r && std::binary_search(prog->missingSamples.begin(), prog->missingSamples.end(), r->sample);
+    if (r && !r->generator && !r->sample.empty() && !missing && m_samplePanel)
+    {
+        path = SampleFilePath(info.path, r->sample);
+        wave = m_waves->Get(path, r->reversed, waveState, waveError);
+    }
+    const double rate = wave && wave->sampleRate ? double(wave->sampleRate) : 0.0;
+    const bool loops = r && Loops(*r);
+
+    // --- the header: open or closed, the sample, its loop; Follow and the zoom on the right ---
+    const float x0 = ImGui::GetCursorPosX();
+    ImGui::SetNextItemOpen(m_samplePanel, ImGuiCond_Always);
+    const bool open = ImGui::CollapsingHeader("Sample##panel", ImGuiTreeNodeFlags_AllowOverlap);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+        ImGui::SetTooltip("The selected zone's sample: where it starts and ends, its loop, and where the notes playing it are.");
+    if (open != m_samplePanel)
+    {
+        m_samplePanel = open;
+        Settings s = GetSettings();
+        s.mapSamplePanel = open;
+        SetSettings(s);
+    }
+    const char* kFollow = "Follow playing";
+    const float followW = ImGui::GetFrameHeight() + st.ItemInnerSpacing.x + ImGui::CalcTextSize(kFollow).x;
+    const bool zoomButtons = open && wave && rate > 0;
+    const float zoomW = zoomButtons ? ImGui::CalcTextSize("Whole").x + ImGui::CalcTextSize("Loop").x + st.FramePadding.x * 4 + 2 * m_scale + st.ItemSpacing.x * 2 : 0.0f;
+    const float right = ImGui::GetContentRegionMax().x - st.FramePadding.x;
+    {
+        const float textX = x0 + st.FramePadding.x * 3 + ImGui::GetFontSize() + ImGui::CalcTextSize("Sample").x + 14 * m_scale;
+        const float textW = right - followW - zoomW - textX - 12 * m_scale;
+        std::string name, details;
+        if (!prog)
+            details = "";
+        else if (!r)
+            details = "Select a zone, or play a note" + std::string(m_followPlaying ? "" : " with Follow playing on");
+        else if (r->generator)
+            name = r->sample, details = "a generator, no sample";
+        else
+        {
+            name = FileNameOf(r->sample);
+            if (missing)
+                details = "not found on disk";
+            else if (wave && rate > 0)
+            {
+                details = Seconds(double(wave->fileFrames) / rate) + ", " + std::to_string((wave->sampleRate + 50) / 100 / 10) + "." +
+                          std::to_string((wave->sampleRate + 50) / 100 % 10) + " kHz, " +
+                          (wave->channels == 1 ? std::string("mono") : wave->channels == 2 ? std::string("stereo") : std::to_string(wave->channels) + " channels");
+                if (loops)
+                    details += std::string(r->loopMode == 3 ? ", loops while the key is held " : ", loops ") + Seconds(double(r->loopStart) / rate) + " - " +
+                               Seconds(double(r->loopEnd + 1) / rate) + (LoopSetInSfz(*prog, *r) ? " (set in the .sfz)" : " (from the file)");
+                else
+                    details += r->loopMode == 1 ? ", one shot: plays to the end" : ", no loop";
+                if (r->reversed) details += ", reversed";
+            }
+            else if (waveState == SampleWaveCache::State::Failed && !path.empty())
+                details = waveError;
+        }
+        if (textW > 40 * m_scale && (!name.empty() || !details.empty()))
+        {
+            // the name, then what it is (dimmer), cut to fit
+            ImGui::SameLine(textX);
+            ImGui::BeginGroup();
+            float left = textW;
+            if (!name.empty())
+            {
+                const std::string n = Ellipsize(name, left);
+                ImGui::TextUnformatted(n.c_str());
+                left -= ImGui::CalcTextSize(n.c_str()).x + st.ItemSpacing.x * 2;
+            }
+            if (!details.empty() && left > 40 * m_scale)
+            {
+                if (!name.empty()) ImGui::SameLine(0, st.ItemSpacing.x * 2);
+                ImGui::TextDisabled("%s", Ellipsize(details, left).c_str());
+            }
+            ImGui::EndGroup();
+            if (ImGui::IsItemHovered() && !path.empty()) ImGui::SetTooltip("%s\n%s", path.c_str(), details.c_str());
+        }
+        if (zoomButtons)
+        {
+            ImGui::SameLine(right - followW - zoomW);
+            if (m_waveZoom == 0 ? AccentButton("Whole") : Button("Whole")) m_waveZoom = 0;
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("The whole sample (or double-click the wave).");
+            ImGui::SameLine(0, 2 * m_scale);
+            ImGui::BeginDisabled(!loops);
+            if (m_waveZoom == 1 ? AccentButton("Loop") : Button("Loop")) m_waveZoom = 1;
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip(loops ? "Zoom to the loop, and keep to the loop of every zone you pick." : "This zone doesn't loop.");
+        }
+        ImGui::SameLine(right - followW);
+        if (ImGui::Checkbox(kFollow, &m_followPlaying))
+        {
+            Settings s = GetSettings();
+            s.mapFollowPlaying = m_followPlaying;
+            SetSettings(s);
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+            ImGui::SetTooltip("A note you play selects the zone it sounds, on the map and here.\n"
+                              "When a note sounds more than one zone (layers), they are all listed below; click one to see it.");
+    }
+    if (!open || !prog)
+    {
+        ImGui::EndChild();
+        return;
+    }
+
+    // --- the zones sounding now, newest first: a click shows one ---
+    {
+        std::vector<const MapVoice*> zones;
+        for (const auto& v : m_mapVoices)
+            if (std::none_of(zones.begin(), zones.end(), [&](const MapVoice* z) { return z->region == v.region; })) zones.push_back(&v);
+        ImGui::PushFont(m_fontSmall);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Playing:");
+        if (zones.empty())
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("nothing - play a note to see which zones it sounds");
+        }
+        const float maxX = ImGui::GetContentRegionMax().x;
+        for (size_t i = 0; i < zones.size(); ++i)
+        {
+            const MapVoice& v = *zones[i];
+            const auto& zr = prog->regions[size_t(v.region)];
+            std::string t = FileNameOf(zr.sample.empty() ? std::string("(no sample)") : zr.sample);
+            t = Ellipsize(t, 150 * m_scale) + "  " + NoteName(std::clamp(v.note, 0, 127));
+            if (zr.releaseTrigger) t += " release";
+            const ImVec2 ts = ImGui::CalcTextSize(t.c_str());
+            const float w = ts.x + st.FramePadding.x * 2 + 10 * m_scale;
+            ImGui::SameLine(0, i == 0 ? st.ItemSpacing.x : 3 * m_scale);
+            if (ImGui::GetCursorPosX() + w > maxX)
+            {
+                ImGui::TextDisabled("+%d", int(zones.size() - i));
+                break;
+            }
+            ImGui::PushID(int(i));
+            const bool shown = v.region == m_mapSelected;
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const bool all_released = std::all_of(m_mapVoices.begin(), m_mapVoices.end(), [&](const MapVoice& o) { return o.region != v.region || o.released; });
+            if (shown ? AccentButton("##chip", ImVec2(w, 0)) : Button("##chip", ImVec2(w, 0))) SelectZone(v.region);
+            ImDrawList* cdl = ImGui::GetWindowDrawList();
+            const float fh = ImGui::GetFrameHeight();
+            const uint32_t gc = GroupColor(m_mapGroupOrdinal.empty() ? 0 : m_mapGroupOrdinal[size_t(v.region)]);
+            cdl->AddCircleFilled(ImVec2(p.x + st.FramePadding.x + 3 * m_scale, p.y + fh * 0.5f), 3.5f * m_scale, Col(gc, all_released ? 0.5f : 1.0f));
+            cdl->AddText(ImVec2(p.x + st.FramePadding.x + 10 * m_scale, p.y + (fh - ts.y) * 0.5f), Col(shown ? Th().accentText : Th().text, all_released ? 0.55f : 1.0f), t.c_str());
+            if (ImGui::IsItemHovered())
+            {
+                std::string tip = zr.sample + "\n" + KeyRange(zr.loKey, zr.hiKey) + ", velocity " + std::to_string(Vel127(zr.loVel)) + " - " +
+                                  std::to_string(HiVel127(zr.hiVel));
+                if (zr.sequenceLength > 1) tip += ", round " + std::to_string(zr.sequencePosition) + " of " + std::to_string(zr.sequenceLength);
+                if (all_released) tip += "\nThe key is up: it fades out";
+                ImGui::SetTooltip("%s\nClick to see it", tip.c_str());
+            }
+            ImGui::PopID();
+        }
+        ImGui::PopFont();
+    }
+
+    // --- the wave ---
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 wp = ImGui::GetCursorScreenPos();
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float rulerH = m_fontSmall->FontSize + 2 * m_scale;
+    const ImVec2 a(wp.x, wp.y + 2 * m_scale), b(wp.x + avail.x, wp.y + avail.y - rulerH);
+    if (b.y - a.y < 20 * m_scale || b.x - a.x < 60 * m_scale)
+    {
+        ImGui::EndChild();
+        return;
+    }
+    dl->AddRectFilled(a, b, Col(Th().screen), 3 * m_scale);
+    auto centered = [&](const char* t, uint32_t c) {
+        const ImVec2 ts = ImGui::CalcTextSize(t);
+        dl->AddText(ImVec2((a.x + b.x - ts.x) * 0.5f, (a.y + b.y - ts.y) * 0.5f), Col(c), t);
+    };
+    if (!r || !wave || rate <= 0 || wave->frames <= 0)
+    {
+        const char* t = !r ? "No zone selected"
+                        : r->generator ? "A generator: there is no sample to show"
+                        : missing ? "The sample is not on disk"
+                        : waveState == SampleWaveCache::State::Reading ? "Reading the sample..."
+                        : waveError.empty() ? "Can't show this sample" : waveError.c_str();
+        centered(t, Th().screenText);
+        dl->AddRect(a, b, Col(Th().border), 3 * m_scale);
+        ImGui::EndChild();
+        return;
+    }
+
+    const double total = double(wave->frames);
+    const double loopFrom = double(r->loopStart), loopTo = double(r->loopEnd + 1);
+    // the view: the whole sample, its loop with some room around it, or as zoomed by hand
+    if (m_waveKey != path + (r->reversed ? "<" : ""))
+    {
+        m_waveKey = path + (r->reversed ? "<" : "");
+        if (m_waveZoom == 2) m_waveZoom = 0;
+    }
+    if (m_waveZoom == 1 && !loops) m_waveZoom = 0;
+    if (m_waveZoom == 0)
+        m_waveView0 = 0, m_waveView1 = total;
+    else if (m_waveZoom == 1)
+    {
+        const double room = std::max((loopTo - loopFrom) * 0.15, 32.0);
+        m_waveView0 = std::max(0.0, loopFrom - room);
+        m_waveView1 = std::min(total, loopTo + room);
+    }
+    const double minSpan = 16;
+    if (m_waveView1 - m_waveView0 < minSpan) m_waveView1 = m_waveView0 + minSpan;
+    const float w = b.x - a.x;
+    auto xOf = [&](double f) { return a.x + float((f - m_waveView0) / (m_waveView1 - m_waveView0) * double(w)); };
+    auto frameAt = [&](float x) { return m_waveView0 + double(x - a.x) / double(w) * (m_waveView1 - m_waveView0); };
+
+    dl->PushClipRect(a, b, true);
+    const int lanes = wave->Lanes();
+    const float laneGap = lanes > 1 ? 3 * m_scale : 0.0f;
+    const float laneH = (b.y - a.y - laneGap) / float(lanes);
+    // what plays: from offset to end; the rest is shaded
+    const double playFrom = std::clamp(double(r->offset), 0.0, total), playTo = std::clamp(double(r->end) + 1.0, playFrom, total);
+    // the loop: a band behind the wave, the crossfades in it a shade darker
+    if (loops)
+    {
+        dl->AddRectFilled(ImVec2(xOf(loopFrom), a.y), ImVec2(xOf(loopTo), b.y), Col(Th().warn, 0.13f));
+        const double xf = std::min(double(r->loopCrossfade) * rate, loopFrom);
+        if (xf >= 1)
+        {
+            dl->AddRectFilled(ImVec2(xOf(loopTo - xf), a.y), ImVec2(xOf(loopTo), b.y), Col(Th().warn, 0.12f));
+            dl->AddRectFilled(ImVec2(xOf(loopFrom - xf), a.y), ImVec2(xOf(loopFrom), b.y), Col(Th().warn, 0.12f));
+        }
+    }
+    const double fpp = (m_waveView1 - m_waveView0) / double(w);
+    for (int lane = 0; lane < lanes; ++lane)
+    {
+        const float top = a.y + float(lane) * (laneH + laneGap), mid = top + laneH * 0.5f, half = laneH * 0.5f - 1 * m_scale;
+        dl->AddLine(ImVec2(a.x, mid), ImVec2(b.x, mid), Col(Th().screenGrid, 0.8f));
+        const int x0i = int(std::floor(std::max(a.x, xOf(0)))), x1i = int(std::ceil(std::min(b.x, xOf(total))));
+        if (fpp < 1.5 && wave->HasRaw())
+        {
+            // zoomed in: a line through the frames
+            ImVec2 prev;
+            for (int x = x0i; x <= x1i; ++x)
+            {
+                const double f = frameAt(float(x));
+                const ImVec2 pt(float(x), mid - wave->At(lane, f) * half);
+                const bool played = f >= playFrom && f < playTo;
+                if (x > x0i) dl->AddLine(prev, pt, Col(Th().screenLine, played ? 1.0f : 0.35f), 1.5f * m_scale);
+                prev = pt;
+            }
+            if (fpp < 0.2) // single frames as dots
+                for (int64_t f = int64_t(std::max(0.0, std::floor(m_waveView0))); f <= int64_t(std::min(total - 1, m_waveView1)); ++f)
+                    dl->AddCircleFilled(ImVec2(xOf(double(f)), mid - wave->At(lane, double(f)) * half), 2 * m_scale, Col(Th().screenLine));
+        }
+        else
+            for (int x = x0i; x < x1i; ++x)
+            {
+                const double f0 = frameAt(float(x)), f1 = frameAt(float(x + 1));
+                float lo, hi;
+                wave->MinMax(lane, int64_t(std::floor(f0)), std::max(int64_t(std::floor(f0)) + 1, int64_t(std::ceil(f1))), lo, hi);
+                const bool played = f1 > playFrom && f0 < playTo;
+                dl->AddRectFilled(ImVec2(float(x), mid - hi * half - 0.5f), ImVec2(float(x + 1), mid - lo * half + 0.5f), Col(Th().screenLine, played ? 0.9f : 0.3f));
+            }
+    }
+    // the part that doesn't play, shaded
+    if (playFrom > 0) dl->AddRectFilled(ImVec2(a.x, a.y), ImVec2(xOf(playFrom), b.y), Col(Th().screen, 0.45f));
+    if (playTo < total) dl->AddRectFilled(ImVec2(xOf(playTo), a.y), ImVec2(b.x, b.y), Col(Th().screen, 0.45f));
+
+    // markers: start (offset), end, loop start and end, each with a tag at the top
+    ImGui::PushFont(m_fontSmall);
+    auto marker = [&](double f, uint32_t c, const char* tag, bool tagLeft) {
+        const float x = xOf(f);
+        if (x < a.x - 1 || x > b.x + 1) return;
+        dl->AddLine(ImVec2(x, a.y), ImVec2(x, b.y), Col(c, 0.95f), 1.5f * m_scale);
+        const ImVec2 ts = ImGui::CalcTextSize(tag);
+        const float tx = tagLeft ? x - ts.x - 6 * m_scale : x;
+        dl->AddRectFilled(ImVec2(tx, a.y), ImVec2(tx + ts.x + 6 * m_scale, a.y + ts.y + 2 * m_scale), Col(c, 0.95f), 2 * m_scale);
+        dl->AddText(ImVec2(tx + 3 * m_scale, a.y + 1 * m_scale), Col(Th().screen), tag);
+    };
+    if (r->offset > 0) marker(playFrom, Th().screenText, "start", false);
+    if (playTo < total) marker(playTo, Th().screenText, "end", true);
+    if (loops)
+    {
+        marker(loopFrom, Th().warn, "loop", false);
+        marker(loopTo, Th().warn, "loop end", true);
+    }
+    // the notes playing it: a line where each is, dimmer once the key is up
+    for (const auto& v : m_mapVoices)
+    {
+        if (v.region != m_mapSelected) continue;
+        const float x = xOf(double(v.position));
+        if (x < a.x || x > b.x) continue;
+        const float alpha = v.released ? 0.45f : 1.0f;
+        dl->AddLine(ImVec2(x, a.y), ImVec2(x, b.y), Col(Th().accent, alpha), 2 * m_scale);
+        const float s = 5 * m_scale;
+        dl->AddTriangleFilled(ImVec2(x - s, b.y), ImVec2(x + s, b.y), ImVec2(x, b.y - s * 1.3f), Col(Th().accent, alpha));
+    }
+    dl->PopClipRect();
+    dl->AddRect(a, b, Col(Th().border), 3 * m_scale);
+
+    // the time under it: a tick at round numbers of seconds
+    {
+        const double secs = (m_waveView1 - m_waveView0) / rate;
+        const double target = secs / std::max(2.0, double(w) / (80 * m_scale));
+        double step = 0.001;
+        for (double s : {0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0})
+            if (s >= target)
+            {
+                step = s;
+                break;
+            }
+            else
+                step = s;
+        const double t0 = std::ceil(m_waveView0 / rate / step) * step;
+        for (double t = t0; t * rate <= m_waveView1 && t < t0 + step * 200; t += step)
+        {
+            const float x = xOf(t * rate);
+            dl->AddLine(ImVec2(x, b.y), ImVec2(x, b.y + 3 * m_scale), Col(Th().textDim));
+            char buf[24];
+            std::snprintf(buf, sizeof buf, step < 0.01 ? "%.3f" : step < 0.1 ? "%.2f" : step < 1 ? "%.1f" : "%.0f", t);
+            const ImVec2 ts = ImGui::CalcTextSize(buf);
+            if (x + 2 * m_scale + ts.x <= b.x) dl->AddText(ImVec2(x + 2 * m_scale, b.y + 1 * m_scale), Col(Th().textDim), buf);
+        }
+    }
+    ImGui::PopFont();
+
+    // the mouse: the wheel zooms where it points, a drag moves along, a double-click shows it all
+    ImGui::SetCursorScreenPos(a);
+    ImGui::InvisibleButton("##wave", ImVec2(b.x - a.x, b.y - a.y));
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    if (ImGui::IsItemHovered())
+    {
+        const float wheel = ImGui::GetIO().MouseWheel;
+        if (wheel != 0)
+        {
+            const double at = frameAt(mouse.x);
+            const double k = std::pow(0.8, double(wheel));
+            const double span = std::clamp((m_waveView1 - m_waveView0) * k, minSpan, total);
+            const double t = (at - m_waveView0) / (m_waveView1 - m_waveView0);
+            m_waveView0 = at - t * span;
+            m_waveView1 = m_waveView0 + span;
+            m_waveZoom = span >= total ? 0 : 2;
+        }
+        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) m_waveZoom = 0;
+        const double f = frameAt(mouse.x);
+        if (f >= 0 && f < total)
+        {
+            ImGui::BeginTooltip();
+            ImGui::Text("%s  (frame %lld)", Seconds(f / rate).c_str(), (long long)f);
+            if (f < playFrom) ImGui::TextDisabled("Before the start (offset): not played");
+            if (f >= playTo) ImGui::TextDisabled("After the end: not played");
+            if (loops && f >= loopFrom && f < loopTo)
+                ImGui::TextColored(ColV(Th().warn), "In the loop: %s", r->loopMode == 3 ? "repeats while the key is held" : "repeats until the sound fades");
+            ImGui::TextDisabled("Wheel: zoom   Drag: move   Double-click: all of it");
+            ImGui::EndTooltip();
+        }
+    }
+    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f))
+    {
+        const double d = double(ImGui::GetIO().MouseDelta.x) / double(w) * (m_waveView1 - m_waveView0);
+        const double span = m_waveView1 - m_waveView0;
+        m_waveView0 = std::clamp(m_waveView0 - d, 0.0, std::max(0.0, total - span));
+        m_waveView1 = m_waveView0 + span;
+        if (span < total) m_waveZoom = 2;
+    }
+    if (m_waveZoom == 2)
+    {
+        const double span = std::min(m_waveView1 - m_waveView0, total);
+        m_waveView0 = std::clamp(m_waveView0, 0.0, total - span);
+        m_waveView1 = m_waveView0 + span;
+    }
+    ImGui::EndChild();
 }
 
 void EditorUi::DrawZoneDetails(const SfzEngine::Info& info)

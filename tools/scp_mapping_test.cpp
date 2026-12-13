@@ -313,6 +313,86 @@ void ImportChecks(const std::filesystem::path& dir)
     LayOut(plan);
     CHECK(plan.samples[0].root == 70 && !plan.drumKit);
 }
+/// A sample's loop from its file and from the .sfz, the sample read whole, the key spans.
+void WaveChecks(const std::filesystem::path& dir)
+{
+    // 1000 frames, mono, a loop in the file over frames 100..899
+    std::string d;
+    auto u32 = [&](uint32_t v) { for (int i = 0; i < 4; ++i) d += char((v >> (8 * i)) & 255); };
+    auto u16 = [&](uint16_t v) { d += char(v & 255); d += char(v >> 8); };
+    const uint32_t frames = 1000;
+    d += "RIFF";
+    u32(4 + 24 + 8 + 60 + 8 + frames * 2);
+    d += "WAVEfmt ";
+    u32(16);
+    u16(1); u16(1); u32(48000); u32(96000); u16(2); u16(16);
+    d += "smpl";
+    u32(60);
+    u32(0); u32(0); u32(20833); u32(60); u32(0); u32(0); u32(0); u32(1); u32(0);
+    u32(0); u32(0); u32(100); u32(899); u32(0); u32(0);
+    d += "data";
+    u32(frames * 2);
+    for (uint32_t i = 0; i < frames; ++i) u16(uint16_t(int16_t(i == 500 ? 16384 : 0)));
+    WriteFile(dir / "loop.wav", d);
+    WriteFile(dir / "wave.sfz",
+              "<region> sample=loop.wav lokey=48 hikey=52 pitch_keycenter=50\n"
+              "<region> sample=loop.wav lokey=48 hikey=52 pitch_keycenter=50 lovel=100 offset=20 loop_start=200 loop_end=700 loop_crossfade=0.001\n"
+              "<region> sample=loop.wav key=55 direction=reverse loop_mode=one_shot\n"
+              "<region> sample=loop.wav lokey=50 hikey=56 trigger=release\n");
+    sfz::Sfizz synth;
+    synth.setSampleRate(48000);
+    CHECK(synth.loadSfzFile((dir / "wave.sfz").string()));
+    const auto regions = synth.getRegionSummaries();
+    CHECK(regions.size() == 4);
+    if (regions.size() == 4)
+    {
+        CHECK(regions[0].loopMode == 2 && regions[0].loopStart == 100 && regions[0].loopEnd == 899 && regions[0].offset == 0);
+        CHECK(regions[1].loopMode == 2 && regions[1].loopStart == 200 && regions[1].loopEnd == 700 && regions[1].offset == 20);
+        CHECK(regions[1].loopCrossfade > 0.0009f && regions[1].loopCrossfade < 0.0011f);
+        CHECK(regions[2].loopMode == 1 && regions[2].reversed);
+        CHECK(regions[0].id != regions[1].id && regions[1].id != regions[2].id);
+
+        // the spans over the keyboard: one for the two layers on 48-52, one for key 55; the
+        // release region left out
+        const scp::KeyMap map = scp::BuildKeyMap(regions, {});
+        CHECK(map.spans.size() == 2 && map.spanRows == 1);
+        if (map.spans.size() == 2)
+        {
+            CHECK(map.spans[0].lo == 48 && map.spans[0].hi == 52 && map.spans[0].root == 50 && map.spans[0].row == 0);
+            CHECK(map.spans[1].lo == 55 && map.spans[1].hi == 55 && map.spans[1].root == 55);
+        }
+    }
+    // overlapping ranges go on rows of their own
+    std::vector<sfz::Sfizz::RegionSummary> overlap(3);
+    overlap[0].loKey = 40, overlap[0].hiKey = 50, overlap[0].keyCenter = 45;
+    overlap[1].loKey = 48, overlap[1].hiKey = 60, overlap[1].keyCenter = 70; // root outside its keys
+    overlap[2].loKey = 51, overlap[2].hiKey = 55, overlap[2].keyCenter = 53;
+    const scp::KeyMap om = scp::BuildKeyMap(overlap, {});
+    CHECK(om.spans.size() == 3 && om.spanRows == 2);
+    if (om.spans.size() == 3) CHECK(om.spans[0].row == 0 && om.spans[1].row == 1 && om.spans[1].root == -1 && om.spans[2].row == 0);
+
+    // the file read whole, and backwards
+    sfz::Sfizz::SampleFileData data;
+    CHECK(sfz::Sfizz::readSampleFile((dir / "loop.wav").string(), data, 1 << 20));
+    CHECK(data.sampleRate == 48000 && data.channels == 1 && data.frames == 1000 && data.fileFrames == 1000 && data.data.size() == 1000);
+    if (data.data.size() == 1000) CHECK(data.data[500] > 0.49f && data.data[499] == 0.0f);
+    CHECK(sfz::Sfizz::readSampleFile((dir / "loop.wav").string(), data, 300) && data.frames == 300 && data.fileFrames == 1000);
+    CHECK(sfz::Sfizz::readSampleFile((dir / "loop.wav").string(), data, 1 << 20, true) && data.frames == 1000);
+    if (data.data.size() == 1000) CHECK(data.data[499] > 0.49f);
+    CHECK(!sfz::Sfizz::readSampleFile((dir / "missing.wav").string(), data, 100));
+
+    // the voices that sound: one note, held
+    float l[256], r[256];
+    float* outs[2] = {l, r};
+    synth.setSamplesPerBlock(256);
+    synth.noteOn(0, 50, 64);
+    synth.renderBlock(outs, 256, 1);
+    sfz::Sfizz::PlayingVoice voices[8];
+    const int n = synth.getPlayingVoices(voices, 8);
+    CHECK(n == 1);
+    if (n == 1 && regions.size() == 4)
+        CHECK(voices[0].regionId == regions[0].id && voices[0].note == 50 && !voices[0].released && voices[0].position > 0);
+}
 } // namespace
 
 int main()
@@ -394,6 +474,7 @@ int main()
 
     SoundChecks(dir);
     ImportChecks(dir);
+    WaveChecks(dir);
 
     std::error_code ec;
     fs::remove_all(dir, ec);

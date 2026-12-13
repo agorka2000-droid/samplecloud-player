@@ -27,6 +27,7 @@ namespace scp
 {
 
 class PlayerPlugin;
+class SampleWaveCache;
 struct KeyMap;
 
 class EditorUi
@@ -106,6 +107,13 @@ private:
     void DrawMapping();
     void DrawZoneMap(const SfzEngine::Info& info);
     void DrawZoneDetails(const SfzEngine::Info& info);
+    /// The voices sounding now; with "Follow" on, a new note selects the zone it plays.
+    void TrackPlayingZones(const SfzEngine::Info& info);
+    /// Selects a zone and widens the layer choice (round, random, articulation) until it shows.
+    void SelectZone(int region);
+    /// Under the map: the selected zone's sample with its start, end and loop, and where the
+    /// voices playing it are; the zones sounding now to pick from.
+    void DrawSamplePanel(const SfzEngine::Info& info, float height);
     /// The zones of the chosen layer as a table (the Mapping page's Samples view).
     void DrawSampleList(const SfzEngine::Info& info);
     /// The program's global > master > group > region tree, with what each block sets: amp
@@ -314,6 +322,25 @@ private:
     struct ImportJob;
     std::unique_ptr<ImportJob> m_importJob;
 
+    // the sample panel under the map
+    bool m_samplePanel = true;   ///< open (a setting)
+    bool m_followPlaying = true; ///< a note played selects its zone (a setting)
+    std::unique_ptr<SampleWaveCache> m_waves;
+    struct MapVoice
+    {
+        int region = -1;      ///< index into the program's regions
+        int64_t position = 0; ///< frame of the sample file
+        int note = -1;
+        bool released = false;
+        uint64_t started = 0; ///< frame it started on (tells voices apart)
+    };
+    std::vector<MapVoice> m_mapVoices; ///< sounding now, newest first
+    std::vector<int> m_mapRegionById;  ///< RegionSummary::id -> region index (-1: none)
+    uint64_t m_followStamp = 0;        ///< when the newest note followed started
+    std::string m_waveKey;             ///< the sample shown (path), to reset the zoom for another
+    double m_waveView0 = 0, m_waveView1 = 0; ///< frames shown
+    int m_waveZoom = 0;                ///< 0 the whole sample, 1 its loop, 2 zoomed by hand
+
     // dragging a zone on the map: its edges, all of it, or its root key
     int m_zoneDrag = 0; ///< what is dragged (bits: left, right, top, bottom, body, root)
     int m_zoneDragRegion = -1;
@@ -331,6 +358,7 @@ private:
     int m_mapScrollRow = -1;
     bool m_devMappingPage = false; ///< SCP_EDITOR_TAB=mapping shows the page without the setting
     bool m_devShowAudio = false;   ///< SCP_EDITOR_AUDIO: open the standalone's audio settings
+    std::vector<int> m_devPlayKeys;  ///< SCP_EDITOR_PLAY: keys held down once the program has loaded
     std::string m_watchPath;
     std::shared_ptr<const ProgramMap> m_watchProgram;
     std::vector<std::pair<std::string, std::filesystem::file_time_type>> m_watchFiles;

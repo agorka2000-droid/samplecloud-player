@@ -40,6 +40,8 @@ std::string SerializeSettings(const Settings& s)
     if (!s.theme.empty()) out += "theme=" + s.theme + "\n";
     if (!s.midiCcMode.empty()) out += "midi_cc_mode=" + s.midiCcMode + "\n";
     if (s.mappingPage) out += "mapping_page=1\n";
+    if (!s.mapSamplePanel) out += "map_sample_panel=0\n";
+    if (!s.mapFollowPlaying) out += "map_follow_playing=0\n";
     return out;
 }
 
@@ -66,6 +68,10 @@ Settings ParseSettings(const std::string& text)
             s.midiCcMode = value;
         else if (key == "mapping_page")
             s.mappingPage = value == "1";
+        else if (key == "map_sample_panel")
+            s.mapSamplePanel = value == "1";
+        else if (key == "map_follow_playing")
+            s.mapFollowPlaying = value == "1";
     }
     return s;
 }

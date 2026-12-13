@@ -304,7 +304,12 @@ bool PlayerPlugin::Activate(double sampleRate, uint32_t /*minFrames*/, uint32_t 
     return true;
 }
 
-void PlayerPlugin::Deactivate() { m_active = false; }
+void PlayerPlugin::Deactivate()
+{
+    m_active = false;
+    std::lock_guard<std::mutex> lk(m_voicesMutex);
+    m_voicesShownCount = 0;
+}
 
 const void* PlayerPlugin::GetExtension(const char* id)
 {
@@ -347,6 +352,10 @@ clap_process_status PlayerPlugin::Process(const clap_process* pr)
         m_noteRead.store(m_noteWrite.load(std::memory_order_acquire), std::memory_order_release);
         m_keysDown[0].store(0, std::memory_order_relaxed);
         m_keysDown[1].store(0, std::memory_order_relaxed);
+        {
+            std::unique_lock<std::mutex> vl(m_voicesMutex, std::try_to_lock);
+            if (vl.owns_lock()) m_voicesShownCount = 0;
+        }
         std::memset(outs[0], 0, frames * sizeof(float));
         std::memset(outs[1], 0, frames * sizeof(float));
         m_fx.Process(outs[0], outs[1], frames, CurrentFx());
@@ -375,6 +384,20 @@ clap_process_status PlayerPlugin::Process(const clap_process* pr)
     m_fx.Process(outs[0], outs[1], frames, CurrentFx());
     pr->audio_outputs[0].constant_mask = 0;
     m_engine.activeVoices.store(synth.getNumActiveVoices(), std::memory_order_relaxed);
+    m_renderedFrames += frames;
+    {
+        const int n = synth.getPlayingVoices(m_voicesRt.data(), kShownVoices);
+        std::unique_lock<std::mutex> vl(m_voicesMutex, std::try_to_lock);
+        if (vl.owns_lock())
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const auto& v = m_voicesRt[size_t(i)];
+                m_voicesShown[size_t(i)] = {v, m_renderedFrames - uint64_t(std::max(v.age, 0))};
+            }
+            m_voicesShownCount = n;
+        }
+    }
     for (int c = 0; c < 2; ++c)
     {
         const float p = c ? m_fx.PeakRight() : m_fx.PeakLeft();
@@ -434,6 +457,12 @@ void PlayerPlugin::TakePeaks(float& left, float& right)
 {
     left = m_peak[0].exchange(0.0f, std::memory_order_relaxed);
     right = m_peak[1].exchange(0.0f, std::memory_order_relaxed);
+}
+
+void PlayerPlugin::PlayingVoices(std::vector<ShownVoice>& out) const
+{
+    std::lock_guard<std::mutex> lk(m_voicesMutex);
+    out.assign(m_voicesShown.begin(), m_voicesShown.begin() + m_voicesShownCount);
 }
 
 void PlayerPlugin::PlayNoteFromUi(int key, float velocity)

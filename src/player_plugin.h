@@ -13,7 +13,9 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <vector>
 
 struct clap_wrapper_standalone_features; // clapwrapper/standalone_features.h
 
@@ -76,6 +78,16 @@ public:
     float KeyVelocity(int key) const { return key >= 0 && key < 128 ? m_keyVelocity[size_t(key)].load(std::memory_order_relaxed) : 0.0f; }
     /// Peak output levels since the last call (linear), for the meter.
     void TakePeaks(float& left, float& right);
+
+    /// A voice that sounds, as of the last block the synth rendered.
+    struct ShownVoice
+    {
+        sfz::Sfizz::PlayingVoice voice;
+        uint64_t started = 0; ///< frame it started on, counted from the start: with the region and
+                              ///< the note it tells one voice from another across blocks
+    };
+    /// The voices sounding now (none while an instrument loads).
+    void PlayingVoices(std::vector<ShownVoice>& out) const;
 
     /// Running as the standalone app (clap-wrapper's), not inside a host.
     bool IsStandalone() const { return m_standalone != nullptr; }
@@ -171,6 +183,13 @@ private:
     std::array<std::atomic<float>, 128> m_keyVelocity{}; ///< written by the audio thread
     std::atomic<float> m_peak[2] = {{0.0f}, {0.0f}};
     std::atomic<bool> m_offline{false};
+    // the voices for the editor: the audio thread try-locks and copies, the editor locks and reads
+    static constexpr int kShownVoices = 64;
+    std::array<sfz::Sfizz::PlayingVoice, kShownVoices> m_voicesRt{}; ///< audio thread
+    uint64_t m_renderedFrames = 0;                                    ///< audio thread
+    mutable std::mutex m_voicesMutex;
+    std::array<ShownVoice, kShownVoices> m_voicesShown{};
+    int m_voicesShownCount = 0;
     bool m_freewheeling = false;     ///< audio thread
     // mono mode (audio thread): the keys held, oldest first, with their velocities; the one sounding
     struct HeldKey

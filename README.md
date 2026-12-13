@@ -66,8 +66,8 @@ for everyone who wants to connect their own.
   or band pass filter, chorus, delay and reverb. Every control is an automatable host parameter.
 - **MIDI learn:** right-click any knob, fader or switch, choose MIDI learn and move a control on
   your MIDI keyboard; the mapping is saved with the project. The same menu resets to the default.
-- **A keyboard that explains the instrument:** which keys have samples of their own, which are
-  retuned neighbours, keyswitches, and per-key tooltips.
+- **A keyboard that explains the instrument:** a line over the keys each sample plays on, with a
+  dot on the key it was recorded on; keyswitches; per-key tooltips.
 - **A Mapping page** (turn it on in the settings): every zone by key and velocity, one round robin,
   random slice or keyswitch at a time, and the opcodes of a zone with the header and line each
   comes from. A Structure view shows the global > master > group > zone tree and which block sets
@@ -75,7 +75,10 @@ for everyone who wants to connect their own.
   value comes from, and writes a change into the block you pick (with undo), leaving the rest of
   the file as it was. Drag a zone on the map to change its keys and velocities (its edges), move
   it (its body) or set its root key (the mark at its bottom). It opens the .sfz in your text editor
-  and loads it again when you save.
+  and loads it again when you save. Under the map, the selected zone's sample: its waveform, where
+  it starts and ends, its loop (from the .sfz or the file) and crossfade, and a line for each note
+  playing it. With Follow playing on, a note you play selects its zone; when one note sounds
+  several zones (layers), they are listed to pick from, and the zones sounding light up on the map.
 - **New instruments from samples:** drop WAV, AIFF, FLAC or OGG files (or a folder of them) on the
   window, or use New from samples. No samples of your own? Pick some of sample.cloud's free
   one-shots (or sounds you generated) instead. Notes come from the names (C4, F#2, Bb3; C3 = 60 can
@@ -171,8 +174,9 @@ Without `--sfz` it writes a small test instrument. It loads the instrument throu
 saved state, renders a few notes offline into `render.wav`, and checks that they are audible,
 that the Volume parameter mutes, and that the state (path, volume, sample.cloud asset id)
 round-trips. `SCP_EDITOR_TAB=cloud` opens the editor on the sample.cloud tab (`settings`, `mapping`
-and others open other pages), and `SCP_EDITOR_AUDIO=1` opens the standalone app's audio and MIDI
-settings with the editor. `ctest` runs it as `scp_render`.
+and others open other pages), `SCP_EDITOR_AUDIO=1` opens the standalone app's audio and MIDI
+settings with the editor, and `SCP_EDITOR_PLAY=60,64` holds those keys down once the instrument
+has loaded (the Mapping page's sample panel with notes playing). `ctest` runs it as `scp_render`.
 `--gui` opens a window on Windows and on Linux (X11: an X display is needed, e.g.
 `xvfb-run -a scp_test_host ... --gui 4 --screenshot gui.bmp`, which also checks that the editor
 drew something); on macOS the test checks that the editor (cocoa) is built in.

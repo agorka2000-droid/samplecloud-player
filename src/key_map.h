@@ -27,9 +27,21 @@ struct KeyInfo
     std::vector<std::string> sampleNames; ///< a few, for the tooltip
 };
 
+/// Keys one sample is stretched over (the note regions with that key range), for the lines over
+/// the keyboard.
+struct KeySpan
+{
+    int lo = 0, hi = 0;
+    int root = -1; ///< the key it was recorded on (pitch_keycenter), -1 if none in the range
+    int row = 0;   ///< spans that overlap go on rows of their own
+};
+
 struct KeyMap
 {
     std::array<KeyInfo, 128> keys;
+    std::vector<KeySpan> spans; ///< sorted by key
+    int spanRows = 0;           ///< at most kMaxSpanRows
+    static constexpr int kMaxSpanRows = 3;
     int lowest = -1, highest = -1; ///< the keys that sound or switch; -1 if none
     int maxLayers = 0;
     bool Empty() const { return lowest < 0; }

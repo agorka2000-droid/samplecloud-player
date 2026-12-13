@@ -80,6 +80,8 @@ set(SCP_SOURCES
     src/player_plugin.cpp
     src/startup_args.cpp
     src/startup_args.h
+    src/sample_wave.cpp
+    src/sample_wave.h
     src/player_plugin.h
     src/plugin_entry.cpp
     src/plugin_entry.h

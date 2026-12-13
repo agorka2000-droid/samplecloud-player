@@ -16,6 +16,8 @@ struct Settings
     std::string theme;                    ///< Theme id; empty = the default
     std::string midiCcMode;               ///< what MIDI learn expects (CcModeKey); empty = absolute
     bool mappingPage = false;             ///< show the Mapping page (zones, layers, opcodes)
+    bool mapSamplePanel = true;           ///< the Mapping page shows the selected zone's sample
+    bool mapFollowPlaying = true;         ///< a note played selects the zone it plays
 };
 
 /// The current settings (read from disk once, then cached for the process).
