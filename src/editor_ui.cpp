@@ -153,6 +153,8 @@ EditorUi::EditorUi(PlayerPlugin& plugin, void* nativeWindow) : m_plugin(plugin),
     UseTheme(GetSettings().theme);
     m_samplePanel = GetSettings().mapSamplePanel;
     m_followPlaying = GetSettings().mapFollowPlaying;
+    m_computerOctave = GetSettings().computerKeysOctave;
+    m_computerKeyNote.fill(-1);
     m_waves = std::make_unique<SampleWaveCache>();
     // Development aids for screenshots from the test host: a page, a theme (not saved).
     if (const char* tab = std::getenv("SCP_EDITOR_TAB"))
@@ -772,6 +774,7 @@ void EditorUi::Frame()
     // wrappers only serve it while the plugin is active (clap-wrapper's VST3 idle timer). The
     // editor runs on the main thread too, so it takes the program as soon as it is ready.
     m_plugin.OnMainThread();
+    PlayComputerKeys();
     UpdateMeter();
     if (m_appliedTheme != &Th()) ApplyThemeColors(); // chosen here or in another instance's editor
     const bool mappingPage = GetSettings().mappingPage || m_devMappingPage;
@@ -803,7 +806,13 @@ void EditorUi::Frame()
     }
     else
     {
-        ImGui::BeginChild("##page", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+        // the standalone app has no DAW to play from: its keyboard stays at the bottom of the
+        // catalog and settings too (the Mapping page has its own, under the zones)
+        const bool keyboard = m_plugin.IsStandalone() && m_tab != Tab::Mapping;
+        const float avail = ImGui::GetContentRegionAvail().y;
+        const float keyboardH = keyboard ? std::clamp(avail * 0.17f, 80.0f * m_scale, 120.0f * m_scale) : 0.0f;
+        ImGui::BeginChild("##page", ImVec2(0, keyboard ? -(keyboardH + ImGui::GetStyle().ItemSpacing.y) : 0.0f), ImGuiChildFlags_None,
+                          ImGuiWindowFlags_NoBackground);
         if (m_tab == Tab::Settings)
             DrawSettings();
         else if (m_tab == Tab::Mapping)
@@ -811,6 +820,11 @@ void EditorUi::Frame()
         else
             DrawCloud();
         ImGui::EndChild();
+        if (keyboard)
+        {
+            const SfzEngine::Info info = m_plugin.Engine().GetInfo();
+            DrawKeyboard(info.status == SfzEngine::Status::Ready ? info.keyMap.get() : nullptr, ImGui::GetContentRegionAvail().y);
+        }
     }
     DrawAbout();
     DrawParamMenu();
@@ -1710,7 +1724,96 @@ std::string NoteName(int key)
     static const char* const names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
     return std::string(names[key % 12]) + std::to_string(key / 12 - 1); // 60 = C4
 }
+
+// The computer keyboard as a piano, as trackers and DAWs have it: the lower letter row from Z with
+// the black keys on the home row, the upper row from Q (an octave higher) with the black keys on
+// the digits. The lower row runs on into the upper row's first notes (, L . ; /); the keys show
+// one letter each.
+struct ComputerKey
+{
+    ImGuiKey key;
+    int offset; ///< semitones from the lower row's C
+    const char* label;
+    bool shown; ///< its letter is drawn on the key
+};
+const ComputerKey kComputerKeys[] = {
+    {ImGuiKey_Z, 0, "Z", true},       {ImGuiKey_S, 1, "S", true},           {ImGuiKey_X, 2, "X", true},
+    {ImGuiKey_D, 3, "D", true},       {ImGuiKey_C, 4, "C", true},           {ImGuiKey_V, 5, "V", true},
+    {ImGuiKey_G, 6, "G", true},       {ImGuiKey_B, 7, "B", true},           {ImGuiKey_H, 8, "H", true},
+    {ImGuiKey_N, 9, "N", true},       {ImGuiKey_J, 10, "J", true},          {ImGuiKey_M, 11, "M", true},
+    {ImGuiKey_Comma, 12, ",", false}, {ImGuiKey_L, 13, "L", false},         {ImGuiKey_Period, 14, ".", false},
+    {ImGuiKey_Semicolon, 15, ";", false}, {ImGuiKey_Slash, 16, "/", false},
+    {ImGuiKey_Q, 12, "Q", true},      {ImGuiKey_2, 13, "2", true},          {ImGuiKey_W, 14, "W", true},
+    {ImGuiKey_3, 15, "3", true},      {ImGuiKey_E, 16, "E", true},          {ImGuiKey_R, 17, "R", true},
+    {ImGuiKey_5, 18, "5", true},      {ImGuiKey_T, 19, "T", true},          {ImGuiKey_6, 20, "6", true},
+    {ImGuiKey_Y, 21, "Y", true},      {ImGuiKey_7, 22, "7", true},          {ImGuiKey_U, 23, "U", true},
+    {ImGuiKey_I, 24, "I", true},      {ImGuiKey_9, 25, "9", true},          {ImGuiKey_O, 26, "O", true},
+    {ImGuiKey_0, 27, "0", true},      {ImGuiKey_P, 28, "P", true},          {ImGuiKey_LeftBracket, 29, "[", true},
+    {ImGuiKey_Equal, 30, "=", true},  {ImGuiKey_RightBracket, 31, "]", true},
+};
+constexpr int kComputerOctaveMin = 0, kComputerOctaveMax = 8;
 } // namespace
+
+bool EditorUi::ComputerKeysOn() const { return m_plugin.IsStandalone() && GetSettings().computerKeys; }
+
+void EditorUi::ReleaseComputerKeys()
+{
+    for (int& note : m_computerKeyNote)
+    {
+        if (note >= 0 && m_computerNoteHeld[size_t(note)] > 0 && --m_computerNoteHeld[size_t(note)] == 0) m_plugin.StopNoteFromUi(note);
+        note = -1;
+    }
+}
+
+void EditorUi::PlayComputerKeys()
+{
+    static_assert(std::size(kComputerKeys) <= std::tuple_size_v<decltype(m_computerKeyNote)>);
+    ImGuiIO& io = ImGui::GetIO();
+    // keyboard navigation would take the arrows (octave, velocity) and move a focus nobody asked for
+    if (ComputerKeysOn())
+        io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+    else
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    // not while typing or in a menu; with Ctrl, Alt or Cmd held the keys are shortcuts
+    const bool off = !ComputerKeysOn() || io.WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    const bool modifiers = io.KeyCtrl || io.KeyAlt || io.KeySuper;
+    if (off)
+    {
+        ReleaseComputerKeys();
+        return;
+    }
+    const int base = (m_computerOctave + 1) * 12;
+    for (size_t i = 0; i < std::size(kComputerKeys); ++i)
+    {
+        const ComputerKey& ck = kComputerKeys[i];
+        int& note = m_computerKeyNote[i];
+        if (note >= 0 && !ImGui::IsKeyDown(ck.key))
+        {
+            if (m_computerNoteHeld[size_t(note)] > 0 && --m_computerNoteHeld[size_t(note)] == 0) m_plugin.StopNoteFromUi(note);
+            note = -1;
+        }
+        else if (note < 0 && !modifiers && ImGui::IsKeyPressed(ck.key, false))
+        {
+            const int n = base + ck.offset;
+            if (n < 0 || n > 127) continue;
+            note = n;
+            if (m_computerNoteHeld[size_t(n)]++ == 0) m_plugin.PlayNoteFromUi(n, m_computerVelocity);
+        }
+    }
+    if (modifiers) return;
+    // octave (held notes end where they started) and velocity
+    const int octave = std::clamp(m_computerOctave + (ImGui::IsKeyPressed(ImGuiKey_RightArrow) ? 1 : 0) - (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ? 1 : 0),
+                                  kComputerOctaveMin, kComputerOctaveMax);
+    if (octave != m_computerOctave)
+    {
+        m_computerOctave = octave;
+        Settings s = GetSettings();
+        s.computerKeysOctave = octave;
+        SetSettings(s);
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) m_computerVelocity = std::min(1.0f, m_computerVelocity + 0.1f);
+    if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) m_computerVelocity = std::max(0.1f, m_computerVelocity - 0.1f);
+}
 
 void EditorUi::DrawKeyboard(const KeyMap* map, float height)
 {
@@ -1872,7 +1975,7 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
     // colors: a normal key plays, a dark one is silent; amber = keyswitch; green = down
     auto fill = [&](int k) -> uint32_t {
         const bool black = IsBlack(k);
-        if (m_plugin.KeyDown(k) || k == m_mouseKey) return black ? Th().keyDownBlack : Th().keyDownWhite;
+        if (m_plugin.KeyDown(k) || k == m_mouseKey || m_computerNoteHeld[size_t(k)] > 0) return black ? Th().keyDownBlack : Th().keyDownWhite;
         const KeyInfo* ki = map ? &map->keys[size_t(k)] : nullptr;
         if (ki && ki->keyswitch) return black ? Th().keySwitchBlack : Th().keySwitchWhite;
         if (!map || (ki && ki->regions > 0)) return black ? Th().keyBlack : Th().keyWhite;
@@ -1898,6 +2001,27 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
     }
     skin::CheekShadows(dl, p, ImVec2(p.x + width, p.y + kbH), m_scale);
     skin::Felt(dl, p, width, m_scale);
+
+    // the computer keyboard's letters at the bottom of the keys they play
+    if (ComputerKeysOn())
+    {
+        ImGui::PushFont(m_fontSmall);
+        const int base = (m_computerOctave + 1) * 12;
+        for (const ComputerKey& ck : kComputerKeys)
+        {
+            const int k = base + ck.offset;
+            if (!ck.shown || k < lo || k > hi) continue;
+            const bool black = IsBlack(k);
+            const float w = black ? bw : ww, h = black ? bh : kbH;
+            const ImVec2 ts = ImGui::CalcTextSize(ck.label);
+            if (ts.x > w - 2 * m_scale || ts.y > h * 0.5f) continue;
+            const uint32_t f = fill(k);
+            const float luma = 0.299f * float((f >> 16) & 0xFF) + 0.587f * float((f >> 8) & 0xFF) + 0.114f * float(f & 0xFF);
+            dl->AddText(ImVec2(std::round(keyX[size_t(k)] + (w - ts.x) * 0.5f), std::round(p.y + h - ts.y - 4 * m_scale)),
+                        luma > 128 ? IM_COL32(0, 0, 0, 120) : IM_COL32(255, 255, 255, 150), ck.label);
+        }
+        ImGui::PopFont();
+    }
 
     // octave names under the C keys
     ImGui::PushFont(m_fontSmall);
@@ -1935,6 +2059,9 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
                 ImGui::TextDisabled(ki->releaseSamples ? "Only release samples" : "Silent");
         }
         ImGui::TextDisabled("Click to play; lower on the key plays louder.");
+        if (ComputerKeysOn())
+            ImGui::TextDisabled("Or type the letters on the keys. Left and right arrows: octave; up and down: velocity (now %d).",
+                                int(std::lround(m_computerVelocity * 127.0f)));
         ImGui::EndTooltip();
     }
 
@@ -3511,6 +3638,16 @@ void EditorUi::DrawSettings()
         }
         note("The output device, sample rate and buffer size, and the MIDI keyboards to play from. The instrument and its "
              "settings come back the next time the app starts.");
+        bool computerKeys = GetSettings().computerKeys;
+        if (ImGui::Checkbox("Play with the computer keyboard", &computerKeys))
+        {
+            Settings s = GetSettings();
+            s.computerKeys = computerKeys;
+            SetSettings(s);
+        }
+        note("The lower letter row from Z plays one octave (S, D, G, H, J are the black keys), the upper row from Q the next "
+             "(on 2, 3, 5, 6, 7); the letters are shown on the keys. Left and right arrows move the octave, up and down change "
+             "the velocity. Not while you type in a text field.");
     }
 
     // --- theme: a card per theme with its colors; a click applies it ---

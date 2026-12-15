@@ -97,6 +97,10 @@ private:
     float Link(ImDrawList* dl, ImVec2 pos, const std::string& text, const std::string& url, uint32_t rgb, const char* id);
     void DrawModules(float height);
     void DrawKeyboard(const KeyMap* map, float height);
+    /// The standalone app: notes from the computer keyboard (Z..M and Q..P rows, arrows for octave and velocity).
+    bool ComputerKeysOn() const;
+    void PlayComputerKeys();
+    void ReleaseComputerKeys();
     /// The volume fader with the level meter, across w at p (screen space), h high.
     void DrawMasterFader(ImVec2 p, float w, float h);
     void DrawVolumeValue(ImVec2 p, float w, float h);
@@ -367,6 +371,12 @@ private:
 
     // keyboard: the key the mouse plays
     int m_mouseKey = -1;
+    // the computer keyboard (standalone): the note each of its keys holds (-1: none), how many of
+    // its keys hold a note (two keys can share one), the lower row's octave and the velocity
+    std::array<int, 40> m_computerKeyNote{};
+    std::array<uint8_t, 128> m_computerNoteHeld{};
+    int m_computerOctave = 3;
+    float m_computerVelocity = 0.8f;
     // meter, in dB
     float m_meterDb[2] = {-90.0f, -90.0f};
     float m_holdDb[2] = {-90.0f, -90.0f};

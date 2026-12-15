@@ -89,7 +89,10 @@ for everyone who wants to connect their own.
 - **Ten looks**, from a clean dark theme to 70s, 80s and 90s hardware-inspired panels and
   skeuomorphic ones with wood cheeks and glass screens.
 - **A standalone app** for playing without a DAW: the same instrument in its own window, with
-  the sound card, buffer size and MIDI keyboards chosen on the settings page. It opens with the
+  the sound card, buffer size and MIDI keyboards chosen on the settings page. Its keyboard stays at
+  the bottom of every page, and the computer keyboard plays too (the lower letter row from Z, the
+  upper from Q an octave higher, the letters shown on the keys; arrows for octave and velocity). In
+  a DAW the plugin leaves both to the host. It opens with the
   instrument and settings it was closed with, or with the one named on its command line: a file
   (`"SampleCloud Player" piano.sfz`) or a name found in the downloads folder and the folders with
   instruments (`"SampleCloud Player" "Grand Piano"`; a part of the name will do).

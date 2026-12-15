@@ -293,6 +293,7 @@ public:
     // --- called by the view ---
 
     ImGuiContext* Context() const { return m_ctx; }
+    bool IsStandalone() const { return m_plugin.IsStandalone(); }
     void BackingChanged() { m_fontsDirty = true; }
     void FilesDropped(const std::vector<std::string>& utf8Paths)
     {
@@ -598,6 +599,8 @@ using scp::ContextScope;
 {
     [super viewDidMoveToWindow];
     if (owner) owner->BackingChanged();
+    // the standalone app: the keyboard comes here from the start, so the computer keyboard plays
+    if (owner && owner->IsStandalone() && self.window) [self.window makeFirstResponder:self];
 }
 
 // --- mouse ---
@@ -669,12 +672,13 @@ using scp::ContextScope;
 
 // --- keyboard ---
 
-/// True if the editor keeps keys to itself: a text field is active, keyboard navigation is in use or a
-/// popup is open. Otherwise keys also go up the responder chain to the host (space: transport, ...).
+/// True if the editor keeps keys to itself: in the standalone app (no host; its letters play notes), or
+/// a text field is active, keyboard navigation is in use or a popup is open. Otherwise keys also go up
+/// the responder chain to the host (space: transport, ...).
 - (bool)keepsKeyboard
 {
     ImGuiIO& io = ImGui::GetIO();
-    return io.WantTextInput || io.NavVisible || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    return (owner && owner->IsStandalone()) || io.WantTextInput || io.NavVisible || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
 }
 
 - (void)keyDown:(NSEvent*)event

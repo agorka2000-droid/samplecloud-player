@@ -253,6 +253,13 @@ private:
     {
         if (m_inFrame || !m_ctx || !m_rtv) return; // no re-entrancy from modal loops (file dialog)
         m_inFrame = true;
+        // the standalone app: its frame window holds the focus until the editor is clicked; take
+        // it so the computer keyboard plays right away
+        if (m_plugin.IsStandalone())
+        {
+            const HWND root = GetAncestor(m_hwnd, GA_ROOT);
+            if (root && GetFocus() == root) SetFocus(m_hwnd);
+        }
         {
             ContextScope scope(m_ctx);
             if (m_fontsDirty)

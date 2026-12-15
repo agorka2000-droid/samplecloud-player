@@ -3,6 +3,8 @@
 #include <samplecloud/library.h>
 #include <samplecloud/paths.h>
 
+#include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -42,6 +44,8 @@ std::string SerializeSettings(const Settings& s)
     if (s.mappingPage) out += "mapping_page=1\n";
     if (!s.mapSamplePanel) out += "map_sample_panel=0\n";
     if (!s.mapFollowPlaying) out += "map_follow_playing=0\n";
+    if (!s.computerKeys) out += "computer_keys=0\n";
+    if (s.computerKeysOctave != 3) out += "computer_keys_octave=" + std::to_string(s.computerKeysOctave) + "\n";
     return out;
 }
 
@@ -72,6 +76,10 @@ Settings ParseSettings(const std::string& text)
             s.mapSamplePanel = value == "1";
         else if (key == "map_follow_playing")
             s.mapFollowPlaying = value == "1";
+        else if (key == "computer_keys")
+            s.computerKeys = value == "1";
+        else if (key == "computer_keys_octave")
+            s.computerKeysOctave = std::clamp(std::atoi(value.c_str()), 0, 8);
     }
     return s;
 }

@@ -18,6 +18,8 @@ struct Settings
     bool mappingPage = false;             ///< show the Mapping page (zones, layers, opcodes)
     bool mapSamplePanel = true;           ///< the Mapping page shows the selected zone's sample
     bool mapFollowPlaying = true;         ///< a note played selects the zone it plays
+    bool computerKeys = true;             ///< the standalone app plays notes from the computer keyboard
+    int computerKeysOctave = 3;           ///< ... with its lower row (Z) from C3 = 48, the upper (Q) from C4 = 60
 };
 
 /// The current settings (read from disk once, then cached for the process).
