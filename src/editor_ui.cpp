@@ -94,6 +94,15 @@ float CategoryTreeWidth(float pageWidth, float scale)
     return std::min(230.0f * scale, pageWidth * 0.3f);
 }
 
+/// A sound not yet published. Only staff see drafts: the server sends them to an admin's token.
+/// Read from the raw JSON so it works with any samplecloud-cpp version.
+bool IsDraft(const samplecloud::Asset& a)
+{
+    if (!a.raw.is_object()) return false;
+    const auto it = a.raw.find("status");
+    return it != a.raw.end() && it->is_string() && it->get_ref<const std::string&>() == "draft";
+}
+
 std::string FormatSize(int64_t bytes)
 {
     char buf[32];
@@ -2949,6 +2958,18 @@ void EditorUi::DrawCloud()
                         if (!a.attribution.empty()) ImGui::TextColored(ColV(Th().warn), "Credit: %s", a.attribution.c_str());
                         ImGui::PopTextWrapPos();
                         ImGui::EndTooltip();
+                    }
+                    if (IsDraft(a))
+                    {
+                        // a small amber tag after the title
+                        const float padX = 3 * m_scale;
+                        ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x + padX);
+                        ImGui::PushFont(m_fontSmall);
+                        ImGui::TextColored(ColV(Th().warn), "Draft");
+                        ImGui::PopFont();
+                        const ImVec2 r0 = ImGui::GetItemRectMin(), r1 = ImGui::GetItemRectMax();
+                        ImGui::GetWindowDrawList()->AddRect(ImVec2(r0.x - padX, r0.y), ImVec2(r1.x + padX, r1.y), Col(Th().warn), 3 * m_scale);
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("Not published yet: only staff see it");
                     }
                     ImGui::TableNextColumn();
                     ImGui::AlignTextToFramePadding();
