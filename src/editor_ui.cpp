@@ -1822,7 +1822,8 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
     const float spanRowH = 8 * m_scale;
     const float stripH = spanRowH * float(std::max(1, map ? map->spanRows : 0)), stripGap = 2 * m_scale;
     const float namesH = m_fontSmall->FontSize + 2 * m_scale;
-    const float kbH = std::max(48.0f * m_scale, height - stripH - stripGap - namesH);
+    const float statusH = m_fontSmall->FontSize + 6 * m_scale; // the status line under the names
+    const float kbH = std::max(48.0f * m_scale, height - stripH - stripGap - namesH - statusH);
     // between wood or metal cheeks the keys run from cheek to cheek, over the window's side padding
     const float cheekW = skin::CheekWidth(m_scale);
     const ImVec2 winPos = ImGui::GetWindowPos(), winSize = ImGui::GetWindowSize();
@@ -1861,8 +1862,9 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
     const bool hovered = ImGui::IsItemHovered();
     const bool activated = ImGui::IsItemActivated();
     const bool active = ImGui::IsItemActive();
-    ImGui::Dummy(ImVec2(1, namesH - ImGui::GetStyle().ItemSpacing.y));
+    ImGui::Dummy(ImVec2(1, namesH + statusH - ImGui::GetStyle().ItemSpacing.y));
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    std::string status; // what the status line says about the thing under the mouse
 
     // geometry
     std::vector<float> keyX(128, 0.0f);
@@ -1961,15 +1963,14 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
             else
                 t += n > 1 ? " play one sample" : " plays one sample";
             const KeyInfo& ki = map->keys[size_t(std::clamp(spanUnder->root >= 0 ? spanUnder->root : spanUnder->lo, 0, 127))];
-            if (ki.velocityLayers > 1) t += "\n" + std::to_string(ki.velocityLayers) + " velocity layers";
-            if (ki.roundRobins > 1) t += (ki.velocityLayers > 1 ? ", " : "\n") + std::to_string(ki.roundRobins) + " round robins";
-            ImGui::SetTooltip("%s", t.c_str());
+            if (ki.velocityLayers > 1) t += ", " + std::to_string(ki.velocityLayers) + " velocity layers";
+            if (ki.roundRobins > 1) t += std::string(", ") + std::to_string(ki.roundRobins) + " round robins";
+            status = t;
         }
         else if (switchUnder >= 0)
-            ImGui::SetTooltip("Keyswitches: these keys pick which sounds play");
+            status = "Keyswitches: these keys pick which sounds play";
         else
-            ImGui::SetTooltip("Each line is one sample and the keys it plays on; the dot is the key it was recorded on.\n"
-                              "Amber: keyswitches.");
+            status = "Each line is one sample and the keys it plays on; the dot is the key it was recorded on. Amber: keyswitches.";
     }
 
     // colors: a normal key plays, a dark one is silent; amber = keyswitch; green = down
@@ -2034,38 +2035,103 @@ void EditorUi::DrawKeyboard(const KeyMap* map, float height)
         }
     ImGui::PopFont();
 
+    // the key under the mouse
     if (hovered && under >= 0)
     {
+        status = NoteName(under) + " (key " + std::to_string(under) + ")";
         const KeyInfo* ki = map ? &map->keys[size_t(under)] : nullptr;
-        ImGui::BeginTooltip();
-        ImGui::Text("%s  (key %d)", NoteName(under).c_str(), under);
         if (ki)
         {
-            if (!ki->label.empty()) ImGui::TextColored(ColV(Th().accentText), "%s", ki->label.c_str());
-            if (ki->keyswitch)
-                ImGui::TextColored(ColV(Th().warn), "Keyswitch%s%s", ki->keyswitchLabel.empty() ? "" : ": ", ki->keyswitchLabel.c_str());
+            if (!ki->label.empty()) status += ", " + ki->label;
+            if (ki->keyswitch) status += ki->keyswitchLabel.empty() ? ", keyswitch" : ", keyswitch: " + ki->keyswitchLabel;
             if (ki->regions > 0)
             {
-                ImGui::TextUnformatted(ki->ownSample ? "Plays a sample recorded on this key" : "Plays a neighbouring key's sample, retuned");
-                if (ki->velocityLayers > 1) ImGui::Text("%d velocity layers", ki->velocityLayers);
-                if (ki->roundRobins > 1) ImGui::Text("%d round robins", ki->roundRobins);
-                if (ki->samples > 1) ImGui::Text("%d samples", ki->samples);
-                ImGui::PushFont(m_fontSmall);
-                for (const auto& s : ki->sampleNames) ImGui::TextDisabled("%s", s.c_str());
-                if (ki->samples > int(ki->sampleNames.size())) ImGui::TextDisabled("...");
-                ImGui::PopFont();
+                status += ki->ownSample ? ": its own sample" : ": a neighbouring key's sample, retuned";
+                if (!ki->sampleNames.empty())
+                {
+                    status += ", " + ki->sampleNames.front();
+                    if (ki->samples > 1) status += " and " + std::to_string(ki->samples - 1) + " more";
+                }
+                if (ki->velocityLayers > 1) status += ", " + std::to_string(ki->velocityLayers) + " velocity layers";
+                if (ki->roundRobins > 1) status += ", " + std::to_string(ki->roundRobins) + " round robins";
             }
             else if (!ki->keyswitch)
-                ImGui::TextDisabled(ki->releaseSamples ? "Only release samples" : "Silent");
+                status += ki->releaseSamples ? ": only release samples" : ": silent";
         }
-        ImGui::TextDisabled("Click to play; lower on the key plays louder.");
+    }
+
+    // the status line: the thing under the mouse, else the samples playing, else how to play; in the
+    // standalone app the computer keyboard's octave and velocity at the right
+    {
+        ImGui::PushFont(m_fontSmall);
+        const float inset = cheekW > 0 ? 6 * m_scale : 0.0f;
+        const float x0 = s0.x + inset, x1 = s0.x + width - inset;
+        const float y = std::round(p.y + kbH + namesH + 2 * m_scale);
+        float rightW = 0;
         if (ComputerKeysOn())
-            ImGui::TextDisabled("Or type the letters on the keys. Left and right arrows: octave; up and down: velocity (now %d).",
-                                int(std::lround(m_computerVelocity * 127.0f)));
-        ImGui::EndTooltip();
+        {
+            const std::string right = "Z = " + NoteName((m_computerOctave + 1) * 12) + ", velocity " + std::to_string(int(std::lround(m_computerVelocity * 127.0f)));
+            rightW = ImGui::CalcTextSize(right.c_str()).x;
+            dl->AddText(ImVec2(x1 - rightW, y), Col(Th().textDim), right.c_str());
+        }
+        bool playing = false;
+        if (status.empty())
+        {
+            status = PlayingSamplesText();
+            playing = !status.empty();
+        }
+        if (status.empty())
+            status = ComputerKeysOn() ? "Click the keys or type the letters on them; left and right arrows change the octave, up and down the velocity."
+                                      : "Click the keys to play; lower on a key plays louder.";
+        const float maxW = x1 - x0 - (rightW > 0 ? rightW + 24 * m_scale : 0.0f);
+        dl->AddText(ImVec2(x0, y), Col(playing ? Th().accentText : Th().textDim), Ellipsize(status, maxW).c_str());
+        ImGui::PopFont();
     }
 
     ImGui::PopClipRect();
+}
+
+std::string EditorUi::PlayingSamplesText()
+{
+    // the sample files of the voices playing, newest first, each once; notes let go come after
+    const SfzEngine::Info info = m_plugin.Engine().GetInfo();
+    const ProgramMap* prog = info.status == SfzEngine::Status::Ready ? info.program.get() : nullptr;
+    if (!prog) return {};
+    if (m_statusProgram != info.program)
+    {
+        m_statusProgram = info.program;
+        m_statusRegionById.clear();
+        for (size_t i = 0; i < prog->regions.size(); ++i)
+        {
+            const int id = prog->regions[i].id;
+            if (id < 0 || id > 1000000) continue;
+            if (size_t(id) >= m_statusRegionById.size()) m_statusRegionById.resize(size_t(id) + 1, -1);
+            m_statusRegionById[size_t(id)] = int(i);
+        }
+    }
+    std::vector<PlayerPlugin::ShownVoice> voices;
+    m_plugin.PlayingVoices(voices);
+    if (voices.empty()) return {};
+    std::stable_sort(voices.begin(), voices.end(), [](const PlayerPlugin::ShownVoice& a, const PlayerPlugin::ShownVoice& b) {
+        if (a.voice.released != b.voice.released) return !a.voice.released;
+        return a.started > b.started;
+    });
+    std::vector<std::string> names;
+    for (const auto& v : voices)
+    {
+        const int id = v.voice.regionId;
+        const int idx = id >= 0 && size_t(id) < m_statusRegionById.size() ? m_statusRegionById[size_t(id)] : -1;
+        if (idx < 0 || idx >= int(prog->regions.size())) continue;
+        std::string name = prog->regions[size_t(idx)].sample;
+        if (const size_t slash = name.find_last_of("/\\"); slash != std::string::npos) name.erase(0, slash + 1);
+        if (name.empty()) continue;
+        name += " (" + NoteName(std::clamp(v.voice.note, 0, 127)) + ")";
+        if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(std::move(name));
+    }
+    if (names.empty()) return {};
+    std::string t = "Playing: ";
+    for (size_t i = 0; i < names.size(); ++i) t += (i ? ", " : "") + names[i];
+    return t;
 }
 
 // ---- the instrument's display ---------------------------------------------------------------------

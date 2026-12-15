@@ -101,6 +101,8 @@ private:
     bool ComputerKeysOn() const;
     void PlayComputerKeys();
     void ReleaseComputerKeys();
+    /// "Playing: <sample> (<note>), ..." for the keyboard's status line; empty when nothing sounds.
+    std::string PlayingSamplesText();
     /// The volume fader with the level meter, across w at p (screen space), h high.
     void DrawMasterFader(ImVec2 p, float w, float h);
     void DrawVolumeValue(ImVec2 p, float w, float h);
@@ -377,6 +379,9 @@ private:
     std::array<uint8_t, 128> m_computerNoteHeld{};
     int m_computerOctave = 3;
     float m_computerVelocity = 0.8f;
+    // the status line: the program its region ids were mapped for, and the map
+    std::shared_ptr<const ProgramMap> m_statusProgram;
+    std::vector<int> m_statusRegionById;
     // meter, in dB
     float m_meterDb[2] = {-90.0f, -90.0f};
     float m_holdDb[2] = {-90.0f, -90.0f};
