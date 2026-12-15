@@ -105,8 +105,15 @@ for everyone who wants to connect their own.
 ## Download and install
 
 Get the newest build for your system at **[sample.cloud/player](https://sample.cloud/player)** or
-from [GitHub Releases](https://github.com/agorka2000-droid/samplecloud-player/releases). Each zip
-holds the plugins, the standalone app and an `INSTALL.txt`:
+from [GitHub Releases](https://github.com/agorka2000-droid/samplecloud-player/releases).
+
+On Windows that is an installer (`...-windows-x64-setup.exe`): it puts the CLAP and VST3 plugins
+where DAWs look for them, the standalone app into Program Files with a Start menu entry, and can
+add a desktop shortcut and open .sfz files with the app. Install for everyone (needs admin rights)
+or only for you; Apps > Installed apps removes it again. The Windows zip is still there for
+copying by hand.
+
+Each zip holds the plugins, the standalone app and an `INSTALL.txt`:
 
 | | Plugins | Copy to | Standalone app |
 |---|---|---|---|

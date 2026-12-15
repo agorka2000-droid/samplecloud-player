@@ -6,7 +6,8 @@ on:
   workflow_dispatch:
 
 # A tag v<version> also publishes a GitHub release with one zip per platform (CLAP + VST3, AU on
-# macOS, and the standalone app), the files sample.cloud/player offers for download.
+# macOS, and the standalone app) and a Windows installer (Inno Setup, packaging/windows/player.iss),
+# the files sample.cloud/player offers for download.
 
 jobs:
   build:
@@ -107,12 +108,57 @@ jobs:
             *) cmake -E tar cf "$name.zip" --format=zip "$name" ;;
           esac
           ls -l "$name.zip"
+          echo "PKG_VERSION=$ver" >> "$GITHUB_ENV"
+          echo "PKG_NAME=$name" >> "$GITHUB_ENV"
+
+      - name: Installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc /Q "/DAppVersion=$env:PKG_VERSION" "/DStageDir=$PWD\dist\$env:PKG_NAME" "/DOutputDir=$PWD\dist" packaging\windows\player.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+          Get-Item "dist/*-setup.exe" | Select-Object Name, Length
+
+      - name: Test the installer (Windows; install for everyone with all options, check, uninstall)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = "dist/SampleCloud-Player-$env:PKG_VERSION-windows-x64-setup.exe"
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=desktopicon,sfzassoc', '/LOG=install.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log | Select-Object -Last 40; throw "setup exit code $($p.ExitCode)" }
+          $cf = $env:CommonProgramFiles
+          $app = "$env:ProgramFiles\SampleCloud Player"
+          $expect = @("$cf\CLAP\SampleCloud Player.clap",
+                      "$cf\VST3\SampleCloud Player.vst3\Contents\x86_64-win\SampleCloud Player.vst3",
+                      "$app\SampleCloud Player.exe", "$app\LICENSE", "$app\unins000.exe",
+                      "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\SampleCloud Player\SampleCloud Player.lnk",
+                      "$env:PUBLIC\Desktop\SampleCloud Player.lnk",
+                      "Registry::HKEY_LOCAL_MACHINE\Software\Classes\SampleCloudPlayer.sfz\shell\open\command")
+          foreach ($f in $expect) { if (-not (Test-Path -LiteralPath $f)) { throw "not installed: $f" } else { "installed: $f" } }
+          $cmd = (Get-ItemProperty -LiteralPath "Registry::HKEY_LOCAL_MACHINE\Software\Classes\SampleCloudPlayer.sfz\shell\open\command").'(default)'
+          "open .sfz with: $cmd"
+          if ($cmd -ne "`"$app\SampleCloud Player.exe`" `"%1`"") { throw "unexpected .sfz command: $cmd" }
+          # the installed CLAP loads and renders in the test host
+          ./build/Release/scp_test_host.exe "$cf\CLAP\SampleCloud Player.clap" --out installed.wav
+          if ($LASTEXITCODE -ne 0) { throw "scp_test_host failed on the installed CLAP ($LASTEXITCODE)" }
+          $u = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "uninstall exit code $($u.ExitCode)" }
+          Start-Sleep 3
+          foreach ($f in $expect) { if (Test-Path -LiteralPath $f) { throw "left after uninstall: $f" } }
+          "uninstalled"
 
       - name: Upload the zip
         uses: actions/upload-artifact@v4
         with:
           name: SampleCloudPlayer-zip-${{ runner.os }}
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
 
       - name: Upload editor screenshots (Linux)
         if: runner.os == 'Linux' && always()
@@ -137,5 +183,7 @@ jobs:
       - name: Publish the release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.zip
+          files: |
+            dist/*.zip
+            dist/*-setup.exe
           generate_release_notes: true

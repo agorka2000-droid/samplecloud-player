@@ -1,6 +1,9 @@
 SampleCloud Player for Windows (64-bit)
 =======================================
 
+Easier: the installer, SampleCloud-Player-<version>-windows-x64-setup.exe next to this zip at
+https://sample.cloud/player, puts everything in place by itself. To install from the zip by hand:
+
 1. Copy "SampleCloud Player.clap" to
        C:\Program Files\Common Files\CLAP\
    and the "SampleCloud Player.vst3" folder to
