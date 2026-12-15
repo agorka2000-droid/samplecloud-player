@@ -81,7 +81,10 @@ bool SamePath(const std::string& a, const std::string& b)
     x = Lower(x);
     y = Lower(y);
 #endif
-    return x == y;
+    if (x == y) return true;
+    // sfizz names its files by their canonical path: on macOS /var/... is /private/var/...
+    std::error_code ec;
+    return fs::equivalent(U8Path(a), U8Path(b), ec);
 }
 
 uint64_t Fnv1a(const std::string& s)

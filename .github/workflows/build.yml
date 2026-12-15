@@ -47,7 +47,16 @@ jobs:
           }
 
       - name: Test (render notes through the .clap)
-        run: ctest --test-dir build -C Release --output-on-failure
+        shell: bash
+        run: |
+          status=0
+          ctest --test-dir build -C Release --output-on-failure > ctest.log 2>&1 || status=$?
+          cat ctest.log
+          # what failed, as an annotation (annotations are readable without the full log)
+          if [ "$status" != 0 ]; then
+            echo "::error title=ctest (exit ${status})::$(grep -E "FAILED|Failed|failed|rror|\\*\\*\\*|Test #" ctest.log | head -40 | sed ':a;N;$!ba;s/\n/%0A/g')"
+          fi
+          exit $status
 
       - name: Test the editor under Xvfb (Linux)
         if: runner.os == 'Linux'
