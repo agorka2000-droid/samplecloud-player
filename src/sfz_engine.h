@@ -5,13 +5,13 @@
 // Every such call takes RenderMutex() in full; the audio thread only try-locks it and outputs
 // silence for blocks in which the loader holds it.
 //
-// Notes between zones (note_render.h): after an instrument loads, its stretched zones are planned;
-// notes not in the cache are rendered on the pool's threads, then the loader loads the instrument
-// once more, as a text in which those keys play the rendered notes. Info (the program, the key
-// map) stays that of the file as written.
+// Sample edits (sample_edit.h): after an instrument loads, or when its edits change, the edited
+// zones are planned; edits not in the cache are rendered on the pool's threads, then the loader
+// loads the instrument once more, as a text in which those zones play the rendered files. Info
+// (the program, the key map) stays that of the file as written; the regions keep their order.
 
 #include "key_map.h"
-#include "note_render.h"
+#include "sample_edit.h"
 
 #include <sfizz.hpp>
 
@@ -53,10 +53,10 @@ public:
         /// Every region and every block of the file (with its includes); set when status == Ready.
         std::shared_ptr<const ProgramMap> program;
 
-        /// Notes between zones: the renders of this load (null when off or when nothing stretches).
-        std::shared_ptr<const NotePlan> notes;
-        bool notesPlaying = false; ///< the synth plays the rendered notes now
-        std::string notesError;    ///< why they could not be put in
+        /// Sample edits: the renders of the edits as they are now (null before the first plan).
+        std::shared_ptr<const EditPlan> edits;
+        bool editsPlaying = false; ///< the synth plays the edited samples of that plan now
+        std::string editsError;    ///< why some could not be put in
     };
 
     SfzEngine();
@@ -66,11 +66,14 @@ public:
 
     // ---- control thread (main / UI / state) ----
 
-    /// Notes between zones: on or off, how far the formants move. A change loads the instrument again.
-    void SetNoteSettings(const NoteSettings& s);
-    NoteSettings GetNoteSettings() const;
-    /// Notes wait to be rendered or to be put in.
-    bool NotesBusy() const { return m_pool.Busy() || m_busy.load(std::memory_order_acquire); }
+    /// The zone edits of the instrument at path, and whether they are heard (off: the file as it is,
+    /// for A/B). Edits of another instrument are dropped when one loads. A change renders what is
+    /// new and puts it in.
+    void SetEdits(const std::string& path, const std::vector<SampleEdit>& edits, bool on);
+    std::vector<SampleEdit> GetEdits() const;
+    bool EditsOn() const;
+    /// Edits wait to be rendered or to be put in.
+    bool EditsBusy() const { return m_pool.Busy() || m_busy.load(std::memory_order_acquire); }
 
     /// Sets rate and maximum block size; blocks until the loader is out of the synth.
     void Configure(double sampleRate, uint32_t maxFrames);
@@ -95,29 +98,35 @@ public:
     /// Counts the loads into the synth; only while holding RenderMutex().
     uint32_t SynthSerial() const { return m_synthSerial; }
 
-    /// What the regions the synth plays now come from, when it plays rendered notes (by
-    /// RegionSummary::id of the loaded text); null when it plays the file as written. serial: the
-    /// SynthSerial() it belongs to.
-    std::shared_ptr<const std::vector<NoteOrigin>> NoteOrigins(uint32_t& serial) const;
+    /// Which regions play an edited sample now, by RegionSummary::id (1 = edited); null when none
+    /// do. serial: the SynthSerial() it belongs to.
+    std::shared_ptr<const std::vector<uint8_t>> EditedRegions(uint32_t& serial) const;
 
     std::atomic<int> activeVoices{0};
 
 private:
     void LoaderThread();
     void DoLoad(const std::string& path);
-    /// Loads the instrument with its rendered notes (loader thread).
-    void DoNotes(uint64_t generation);
-    void NotesRendered(uint64_t generation);
+    /// Plans the edits of the loaded instrument; puts them in at once when the cache has them all,
+    /// else starts the pool (loader thread).
+    void PlanEditsNow();
+    /// Loads the instrument with its edited samples (loader thread).
+    void DoEdits(uint64_t generation);
+    void EditsRendered(uint64_t generation);
 
     sfz::Sfizz m_synth;
     std::mutex m_renderMutex;
     uint32_t m_synthSerial = 0;
 
-    NoteSettings m_noteSettings;                  ///< m_infoMutex
-    std::shared_ptr<NotePlan> m_plan;             ///< m_infoMutex: the renders of the last load
+    std::string m_editsPath;                      ///< m_infoMutex: the instrument the edits are of
+    std::vector<SampleEdit> m_edits;              ///< m_infoMutex
+    bool m_editsOn = true;                        ///< m_infoMutex
+    std::string m_content;                        ///< loader thread: the main file as last loaded
+    bool m_editsLoaded = false;                   ///< loader thread: the synth plays a text with edits
+    std::shared_ptr<EditPlan> m_plan;             ///< m_infoMutex: the renders of the edits as they are
     uint64_t m_generation = 0;                    ///< m_infoMutex
-    std::shared_ptr<const std::vector<NoteOrigin>> m_origins; ///< m_infoMutex
-    uint32_t m_originsSerial = 0;                 ///< m_infoMutex
+    std::shared_ptr<const std::vector<uint8_t>> m_edited; ///< m_infoMutex
+    uint32_t m_editedSerial = 0;                  ///< m_infoMutex
 
     mutable std::mutex m_infoMutex;
     Info m_info;
@@ -128,11 +137,12 @@ private:
     std::condition_variable m_idleCv;
     bool m_hasRequest = false;
     std::string m_pendingPath;
-    bool m_hasNotes = false;      ///< rendered notes wait to be put in
-    uint64_t m_notesGeneration = 0;
+    bool m_hasRendered = false;   ///< rendered edits wait to be put in
+    uint64_t m_renderedGeneration = 0;
+    bool m_hasReplan = false;     ///< the edits changed
     bool m_quit = false;
     std::atomic<bool> m_busy{false};
-    NoteRenderPool m_pool; ///< before m_thread: the loader starts it
+    EditRenderPool m_pool; ///< before m_thread: the loader starts it
     std::thread m_thread;
 };
 

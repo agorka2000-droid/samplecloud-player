@@ -26,6 +26,8 @@ struct PluginState
     std::vector<std::pair<std::string, double>> params;
     /// MIDI learn: controller number -> parameter key, then a space and the CcMode key if not absolute.
     std::vector<std::pair<int, std::string>> midiCc;
+    /// Zone edits of the instrument (SampleEdit::Serialize), one "edit=" line each.
+    std::vector<std::string> edits;
 };
 
 std::string SerializeState(const PluginState& s);

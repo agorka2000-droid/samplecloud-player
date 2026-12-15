@@ -343,8 +343,8 @@ clap_process_status PlayerPlugin::Process(const clap_process* pr)
     // Offline bounce: wait for a pending load rather than render silence.
     const bool offline = m_offline.load(std::memory_order_relaxed);
     if (offline && m_engine.Busy()) m_engine.WaitIdle();
-    // and for the notes between zones, so that a bounce has them from the start
-    while (offline && m_engine.NotesBusy())
+    // and for the sample edits, so that a bounce has them from the start
+    while (offline && m_engine.EditsBusy())
     {
         if (m_engine.Busy())
             m_engine.WaitIdle();
@@ -403,7 +403,7 @@ clap_process_status PlayerPlugin::Process(const clap_process* pr)
             for (int i = 0; i < n; ++i)
             {
                 const auto& v = m_voicesRt[size_t(i)];
-                m_voicesShown[size_t(i)] = {v, m_renderedFrames - uint64_t(std::max(v.age, 0)), -1};
+                m_voicesShown[size_t(i)] = {v, m_renderedFrames - uint64_t(std::max(v.age, 0)), false};
             }
             m_voicesShownCount = n;
             m_voicesSerial = m_engine.SynthSerial();
@@ -473,31 +473,22 @@ void PlayerPlugin::TakePeaks(float& left, float& right)
 void PlayerPlugin::PlayingVoices(std::vector<ShownVoice>& out) const
 {
     uint32_t serial = 0;
-    const auto origins = m_engine.NoteOrigins(serial);
+    const auto edited = m_engine.EditedRegions(serial);
     std::lock_guard<std::mutex> lk(m_voicesMutex);
-    out.clear();
-    if (!origins)
-    {
-        out.assign(m_voicesShown.begin(), m_voicesShown.begin() + m_voicesShownCount);
-        return;
-    }
-    if (serial != m_voicesSerial) return; // voices of a synth loaded before: gone with the next block
-    // the synth plays the instrument with rendered notes: its regions by those of the file
-    for (int i = 0; i < m_voicesShownCount; ++i)
-    {
-        ShownVoice v = m_voicesShown[size_t(i)];
-        const int id = v.voice.regionId;
-        if (id < 0 || size_t(id) >= origins->size() || (*origins)[size_t(id)].id < 0) continue;
-        v.voice.regionId = (*origins)[size_t(id)].id;
-        v.renderedKey = (*origins)[size_t(id)].key;
-        out.push_back(v);
-    }
+    out.assign(m_voicesShown.begin(), m_voicesShown.begin() + m_voicesShownCount);
+    // the regions keep their order in the text with edits: only which of them are edited to tell
+    if (edited && serial == m_voicesSerial)
+        for (ShownVoice& v : out)
+        {
+            const int id = v.voice.regionId;
+            v.edited = id >= 0 && size_t(id) < edited->size() && (*edited)[size_t(id)] != 0;
+        }
 }
 
-void PlayerPlugin::SetNoteSettings(const NoteSettings& s)
+void PlayerPlugin::SetEdits(const std::vector<SampleEdit>& edits, bool on)
 {
-    if (s == m_engine.GetNoteSettings()) return;
-    m_engine.SetNoteSettings(s);
+    if (edits == m_engine.GetEdits() && on == m_engine.EditsOn()) return;
+    m_engine.SetEdits(m_engine.RequestedPath(), edits, on);
     MarkDirty();
 }
 
@@ -1002,9 +993,8 @@ bool PlayerPlugin::StateSave(const clap_ostream* stream)
     s.sfzPath = m_engine.RequestedPath();
     s.assetId = m_assetId;
     for (uint32_t i = 0; i < kParamCount; ++i) s.params.emplace_back(Param(i).key, ParamValue(i));
-    const NoteSettings notes = m_engine.GetNoteSettings();
-    s.params.emplace_back("notes_between_zones", notes.on ? 1.0 : 0.0);
-    s.params.emplace_back("notes_formant_share", double(notes.formantShare));
+    s.params.emplace_back("edits_on", m_engine.EditsOn() ? 1.0 : 0.0);
+    for (const SampleEdit& e : m_engine.GetEdits()) s.edits.push_back(e.Serialize());
     for (size_t cc = 0; cc < m_ccParam.size(); ++cc)
         if (const int id = m_ccParam[cc].load(std::memory_order_acquire); id >= 0 && id < int(kParamCount))
         {
@@ -1039,17 +1029,17 @@ bool PlayerPlugin::StateLoad(const clap_istream* stream)
     if (!ParseState(text, s)) return false;
     // Parameters the state does not mention (older versions) go back to their defaults.
     for (uint32_t i = 0; i < kParamCount; ++i) m_params[i].store(Param(i).def, std::memory_order_relaxed);
-    NoteSettings notes; // a state from before them: on, as new instances have them
+    bool editsOn = true;
     for (const auto& [key, value] : s.params)
     {
-        if (key == "notes_between_zones")
-            notes.on = value != 0.0;
-        else if (key == "notes_formant_share")
-            notes.formantShare = float(std::clamp(value, 0.0, 1.0));
+        if (key == "edits_on")
+            editsOn = value != 0.0;
         else if (const ParamSpec* p = FindParam(key))
             m_params[p->id].store(ClampParam(p->id, value), std::memory_order_relaxed);
     }
-    m_engine.SetNoteSettings(notes); // before the load below, which then renders with them
+    std::vector<SampleEdit> edits;
+    for (const std::string& t : s.edits)
+        if (SampleEdit e; SampleEdit::Parse(t, e)) edits.push_back(std::move(e));
     // the project's MIDI learn replaces this instance's
     for (auto& p : m_ccParam) p.store(-1, std::memory_order_relaxed);
     for (const auto& [cc, value] : s.midiCc)
@@ -1064,6 +1054,7 @@ bool PlayerPlugin::StateLoad(const clap_istream* stream)
         m_ccParam[size_t(cc)].store(int(p->id), std::memory_order_release);
     }
     m_assetId = s.assetId;
+    const std::string savedPath = s.sfzPath;
     // the standalone restores its last session after init(): the instrument from the command line
     // stays, the rest of the session (volume, effects, MIDI learn) comes back
     if (!m_startupPatch.empty())
@@ -1072,6 +1063,10 @@ bool PlayerPlugin::StateLoad(const clap_istream* stream)
         m_startupPatch.clear();
         m_assetId.clear();
     }
+    // the edits are of the saved instrument (a standalone's command-line one drops them); set before
+    // the load below, which then renders them
+    if (s.sfzPath != savedPath) edits.clear();
+    m_engine.SetEdits(s.sfzPath, edits, editsOn);
     if (s.sfzPath != m_engine.RequestedPath()) m_engine.RequestLoad(s.sfzPath);
     if (m_hostParams) m_hostParams->rescan(m_host, CLAP_PARAM_RESCAN_VALUES);
     return true;

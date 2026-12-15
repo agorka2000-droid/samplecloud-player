@@ -64,6 +64,12 @@ std::string SerializeState(const PluginState& s)
         out += key;
         out += '\n';
     }
+    for (const std::string& e : s.edits)
+    {
+        out += "edit=";
+        out += e;
+        out += '\n';
+    }
     return out;
 }
 
@@ -86,6 +92,8 @@ bool ParseState(const std::string& text, PluginState& out)
             s.sfzPath = value;
         else if (key == "asset")
             s.assetId = value;
+        else if (key == "edit")
+            s.edits.push_back(value);
         else if (key.rfind(kMidiCc, 0) == 0)
         {
             const int cc = std::atoi(key.c_str() + std::strlen(kMidiCc));

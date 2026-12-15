@@ -85,14 +85,14 @@ public:
         sfz::Sfizz::PlayingVoice voice;
         uint64_t started = 0; ///< frame it started on, counted from the start: with the region and
                               ///< the note it tells one voice from another across blocks
-        int renderedKey = -1; ///< it plays a note rendered for this key (notes between zones)
+        bool edited = false; ///< its zone plays an edited sample (sample_edit.h)
     };
     /// The voices sounding now (none while an instrument loads). regionId is that of the program as
-    /// the editor sees it (Info::program), also while the synth plays rendered notes.
+    /// the editor sees it (Info::program), also while the synth plays edited samples.
     void PlayingVoices(std::vector<ShownVoice>& out) const;
 
-    /// Notes between zones (saved with the project); a change loads the instrument again.
-    void SetNoteSettings(const NoteSettings& s);
+    /// The zone edits of the loaded instrument and whether they are heard (saved with the project).
+    void SetEdits(const std::vector<SampleEdit>& edits, bool on);
 
     /// Running as the standalone app (clap-wrapper's), not inside a host.
     bool IsStandalone() const { return m_standalone != nullptr; }

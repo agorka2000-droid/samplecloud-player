@@ -198,8 +198,10 @@ EditorUi::EditorUi(PlayerPlugin& plugin, void* nativeWindow) : m_plugin(plugin),
         }
     }
     if (const char* theme = std::getenv("SCP_EDITOR_THEME")) UseTheme(theme);
-    // "Apply all changes" pressed once the rendered notes play (screenshots of the list of unused samples)
-    m_devApplyNotes = std::getenv("SCP_EDITOR_APPLY_NOTES") != nullptr;
+    // "Apply all changes" pressed once the edits play (screenshots of the list of unused samples), and
+    // an edit set once the instrument has loaded
+    m_devApplyEdits = std::getenv("SCP_EDITOR_APPLY_EDITS") != nullptr;
+    if (const char* e = std::getenv("SCP_EDITOR_EDIT")) m_devEdit = e;
     // the standalone's audio and MIDI settings, opened with the first frame
     m_devShowAudio = std::getenv("SCP_EDITOR_AUDIO") != nullptr;
     // keys played and held once the instrument has loaded, "60" or "60,64,67" (MIDI numbers)
@@ -2137,7 +2139,7 @@ std::string EditorUi::PlayingSamplesText()
         std::string name = prog->regions[size_t(idx)].sample;
         if (const size_t slash = name.find_last_of("/\\"); slash != std::string::npos) name.erase(0, slash + 1);
         if (name.empty()) continue;
-        name += " (" + NoteName(std::clamp(v.voice.note, 0, 127)) + (v.renderedKey >= 0 ? ", rendered" : "") + ")";
+        name += " (" + NoteName(std::clamp(v.voice.note, 0, 127)) + (v.edited ? ", edited" : "") + ")";
         if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(std::move(name));
     }
     if (names.empty()) return {};
@@ -3917,7 +3919,7 @@ void EditorUi::DrawAbout()
         ImGui::Spacing();
         ImGui::TextUnformatted(kFontLicense);
         ImGui::Spacing();
-        ImGui::TextUnformatted("Notes between zones are rendered with Signalsmith Stretch and Signalsmith Linear, under the MIT license:");
+        ImGui::TextUnformatted("Sample edits are rendered with Signalsmith Stretch and Signalsmith Linear, under the MIT license:");
         ImGui::Spacing();
         ImGui::TextUnformatted(kStretchLicense);
         ImGui::Spacing();
@@ -4185,7 +4187,7 @@ void EditorUi::DrawMapping()
         }
     }
     ImGui::PopFont();
-    DrawNotesBar(info);
+    DrawEditsBar(info);
 
     // --- the view (map or list), then which layer to look at: round robin, random, articulation, release ---
     const LayerAxes& axes = m_mapAxes;
@@ -4821,12 +4823,18 @@ void EditorUi::TrackPlayingZones(const SfzEngine::Info& info)
     if (!prog || info.status != SfzEngine::Status::Ready) return;
     std::vector<PlayerPlugin::ShownVoice> voices;
     m_plugin.PlayingVoices(voices);
+    // a voice of an edited zone plays the rendered file: its place in the source is that scaled back
+    std::map<int, double> ratio;
+    if (!voices.empty() && info.edits)
+        for (const EditJob& j : info.edits->jobs) ratio[j.region] = j.edit.LengthRatio();
     for (const auto& v : voices)
     {
         const int id = v.voice.regionId;
         const int idx = id >= 0 && size_t(id) < m_mapRegionById.size() ? m_mapRegionById[size_t(id)] : -1;
         if (idx < 0 || idx >= int(prog->regions.size())) continue;
-        m_mapVoices.push_back({idx, v.voice.position, v.voice.note, v.voice.released, v.started});
+        int64_t position = v.voice.position;
+        if (const auto it = ratio.find(idx); v.edited && it != ratio.end() && it->second > 0) position = int64_t(double(position) / it->second);
+        m_mapVoices.push_back({idx, position, v.voice.note, v.voice.released, v.started});
     }
     std::stable_sort(m_mapVoices.begin(), m_mapVoices.end(), [](const MapVoice& x, const MapVoice& y) { return x.started > y.started; });
 
@@ -5326,6 +5334,8 @@ void EditorUi::DrawZoneDetails(const SfzEngine::Info& info)
         ImGui::PopStyleColor();
         ImGui::PopFont();
     }
+
+    DrawZoneEdit(info, m_mapSelected);
 
     // what it answers to
     heading("Plays on");
@@ -5844,7 +5854,7 @@ bool EditorUi::EditSfz(const SfzEngine::Info& info, const std::vector<TextEdit>&
     m_mapNote.clear();
     if (m_mapUndoPath != info.path) m_mapUndo.clear();
     m_mapUndoPath = info.path;
-    m_mapUndo.push_back({file, std::move(before), std::move(after), what});
+    m_mapUndo.push_back({file, std::move(before), std::move(after), what, m_plugin.Engine().GetEdits(), m_plugin.Engine().EditsOn()});
     if (m_mapUndo.size() > 100) m_mapUndo.erase(m_mapUndo.begin());
     // load it again now, not when the watcher sees the file change
     for (auto& [f, time] : m_watchFiles)
@@ -5881,6 +5891,7 @@ void EditorUi::UndoSfzEdit(const SfzEngine::Info& info)
     }
     m_mapUndo.pop_back();
     m_mapPending.clear();
+    m_plugin.SetEdits(u.edits, u.editsOn); // the edits as they were, by the regions as they were
     m_mapStatus.clear();
     for (auto& [file, time] : m_watchFiles)
         if (file == u.file) time = WriteTime(file);
@@ -7275,7 +7286,7 @@ void EditorUi::DrawSound(const SfzEngine::Info& info)
     }
 }
 
-// ---- notes between zones ---------------------------------------------------------------------
+// ---- sample edits --------------------------------------------------------------------------------
 
 namespace
 {
@@ -7319,9 +7330,9 @@ std::string SizeText(int64_t bytes)
 }
 } // namespace
 
-void EditorUi::DrawNotesBar(const SfzEngine::Info& info)
+void EditorUi::DrawEditsBar(const SfzEngine::Info& info)
 {
-    if (info.status != SfzEngine::Status::Ready || info.path.empty()) return;
+    if (info.status != SfzEngine::Status::Ready || info.path.empty() || !info.program) return;
     // "Apply" wrote the .sfz: once it has loaded again, the samples nothing plays any more
     if (m_applyReloading && info.path == m_applyPath && info.program != m_applyProgram && !m_plugin.Engine().Busy())
     {
@@ -7329,99 +7340,314 @@ void EditorUi::DrawNotesBar(const SfzEngine::Info& info)
         m_applyProgram = nullptr;
         FindUnusedSamples(info);
     }
+    // development aid: an edit set once the instrument is there
+    if (!m_devEdit.empty())
+    {
+        SampleEdit e;
+        float v[5] = {-1, 1, 0, 0, 0};
+        const char* p = m_devEdit.c_str();
+        for (int i = 0; i < 5 && *p; ++i)
+        {
+            char* end = nullptr;
+            v[i] = std::strtof(p, &end);
+            p = *end == ',' ? end + 1 : end;
+        }
+        e.region = int(v[0]);
+        if (e.region >= 0 && e.region < int(info.program->regions.size()))
+        {
+            e.sample = info.program->regions[size_t(e.region)].sample;
+            e.stretch = v[1];
+            e.resample = v[2];
+            e.pitch = v[3];
+            e.formant = v[4];
+            SetZoneEdit(info, e);
+            m_mapSelected = e.region;
+        }
+        m_devEdit.clear();
+    }
 
-    const NoteSettings ns = m_plugin.Engine().GetNoteSettings();
+    const std::vector<SampleEdit> edits = m_plugin.Engine().GetEdits();
+    int count = 0;
+    for (const SampleEdit& e : edits) count += e.Identity() ? 0 : 1;
+    if (count == 0) return; // the zone panel is where edits start
+
     ImGui::PushFont(m_fontSmall);
-    bool on = ns.on;
-    if (ImGui::Checkbox("Render notes between zones", &on))
-    {
-        NoteSettings s = ns;
-        s.on = on;
-        m_plugin.SetNoteSettings(s);
-    }
+    bool on = m_plugin.Engine().EditsOn();
+    if (ImGui::Checkbox("Hear sample edits", &on)) m_plugin.SetEdits(edits, on);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
-        ImGui::SetTooltip("sfizz plays a zone on the keys around the one it was recorded on by speeding it up or slowing it down,\n"
-                          "so its formants move with the pitch: far keys sound small or thick.\n"
-                          "With this on, those notes are rendered in the background with a formant-keeping pitch shift\n"
-                          "(Signalsmith Stretch) and played instead. Switch it off to hear the difference on the keyboard.\n"
-                          "The .sfz and its folder are not changed until you press Apply all changes.");
-    if (ns.on)
+        ImGui::SetTooltip("Off: every zone plays its sample as the .sfz has it, to compare by ear.\n"
+                          "The edits are kept; the .sfz and its folder change only when you press Apply all changes.");
+
+    const EditPlan* plan = info.edits.get();
+    const int total = plan ? int(plan->jobs.size()) : 0;
+    const int done = plan ? plan->done.load(std::memory_order_acquire) : 0;
+    const int failed = plan ? plan->failed.load(std::memory_order_acquire) : 0;
+    ImGui::SameLine(0, 14 * m_scale);
+    std::string line;
+    uint32_t color = Th().textDim;
+    if (!on)
+        line = std::to_string(count) + (count == 1 ? " zone edited, not heard now" : " zones edited, not heard now");
+    else if (!plan || done + failed < total)
+        line = "Rendering edits: " + std::to_string(done + failed) + " of " + std::to_string(total) + "...";
+    else if (!info.editsError.empty())
     {
-        ImGui::SameLine(0, 14 * m_scale);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Formants follow");
-        ImGui::SameLine();
-        if (m_noteShare < 0) m_noteShare = ns.formantShare;
-        ImGui::SetNextItemWidth(110 * m_scale);
-        ImGui::SliderFloat("##formantShare", &m_noteShare, 0.0f, 1.0f, "%.2f");
-        const bool editing = ImGui::IsItemActive();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
-            ImGui::SetTooltip("How far the formants move with the pitch, as a share of the interval:\n"
-                              "0 keeps them where the recorded note has them, 1 moves them all the way, as plain resampling does.\n"
-                              "0.3 - 0.5 suits pianos. The notes are rendered again when you let go.");
-        if (ImGui::IsItemDeactivatedAfterEdit())
-        {
-            NoteSettings s = ns;
-            s.formantShare = std::clamp(std::round(m_noteShare * 100.0f) / 100.0f, 0.0f, 1.0f);
-            m_plugin.SetNoteSettings(s);
-        }
-        if (!editing && !ImGui::IsItemDeactivated()) m_noteShare = -1;
-
-        // how far it is
-        ImGui::SameLine(0, 14 * m_scale);
-        const NotePlan* plan = info.notes.get();
-        const int total = plan ? int(plan->jobs.size()) : 0;
-        const int done = plan ? plan->done.load(std::memory_order_acquire) : 0;
-        const int failed = plan ? plan->failed.load(std::memory_order_acquire) : 0;
-        std::string line;
-        uint32_t color = Th().textDim;
-        if (!plan)
-            line = "No zone here plays on keys other than its own.";
-        else if (done + failed < total)
-            line = "Rendering notes: " + std::to_string(done + failed) + " of " + std::to_string(total) + "...";
-        else if (!info.notesError.empty())
-        {
-            line = info.notesError;
-            color = Th().error;
-        }
-        else if (!info.notesPlaying)
-            line = "Loading the rendered notes...";
-        else
-        {
-            line = std::to_string(done) + (done == 1 ? " note rendered, playing" : " notes rendered, playing");
-            if (failed) line += "; " + std::to_string(failed) + " could not be";
-            color = Th().ok;
-        }
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(ColV(color), "%s", line.c_str());
-        if (failed && ImGui::IsItemHovered())
-        {
-            std::lock_guard<std::mutex> lk(const_cast<NotePlan*>(plan)->errorMutex);
-            ImGui::SetTooltip("%s", plan->firstError.c_str());
-        }
-
-        const bool ready = plan && info.notesPlaying && done > 0 && done + failed == total && !m_plugin.Engine().NotesBusy() && !m_applyReloading;
-        ImGui::SameLine(0, 14 * m_scale);
-        ImGui::BeginDisabled(!ready);
-        if (AccentButton("Apply all changes") || (ready && m_devApplyNotes))
-        {
-            m_devApplyNotes = false;
-            ApplyNotes(info);
-        }
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("Writes the rendered notes as WAV files next to their samples and gives each one a zone of its own in the .sfz\n"
-                              "(Undo takes the .sfz back). Then lists the samples in the instrument's folder that nothing plays any more,\n"
-                              "to move to the %s if you want.",
-                              platform::TrashName());
+        line = info.editsError;
+        color = Th().error;
     }
+    else if (total > 0 && !info.editsPlaying)
+        line = "Loading the edited samples...";
+    else
+    {
+        line = std::to_string(done) + (done == 1 ? " zone edited, playing" : " zones edited, playing");
+        if (count > total) line += " (" + std::to_string(count - total) + " bypassed or not fitting their zone)";
+        color = Th().ok;
+    }
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ColV(color), "%s", line.c_str());
+    if (failed && plan && ImGui::IsItemHovered())
+    {
+        std::lock_guard<std::mutex> lk(const_cast<EditPlan*>(plan)->errorMutex);
+        ImGui::SetTooltip("%s", plan->firstError.c_str());
+    }
+
+    const bool ready = on && plan && info.editsPlaying && done > 0 && done + failed == total && !m_plugin.Engine().EditsBusy() && !m_applyReloading;
+    ImGui::SameLine(0, 14 * m_scale);
+    ImGui::BeginDisabled(!ready);
+    if (AccentButton("Apply all changes") || (ready && m_devApplyEdits))
+    {
+        m_devApplyEdits = false;
+        ApplyEdits(info);
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Writes each edited sample as a new WAV file next to its source and points its zone at it in the .sfz\n"
+                          "(Undo takes the .sfz back). Then lists the samples in the instrument's folder that nothing plays any more,\n"
+                          "to move to the %s if you want.",
+                          platform::TrashName());
     ImGui::PopFont();
 }
 
-void EditorUi::ApplyNotes(const SfzEngine::Info& info)
+void EditorUi::SetZoneEdit(const SfzEngine::Info& info, const SampleEdit& e)
+{
+    std::vector<SampleEdit> edits = m_plugin.Engine().GetEdits();
+    edits.erase(std::remove_if(edits.begin(), edits.end(), [&](const SampleEdit& x) { return x.region == e.region; }), edits.end());
+    if (!e.Identity()) edits.push_back(e);
+    std::sort(edits.begin(), edits.end(), [](const SampleEdit& a, const SampleEdit& b) { return a.region < b.region; });
+    m_plugin.SetEdits(edits, m_plugin.Engine().EditsOn());
+    (void)info;
+}
+
+void EditorUi::DrawZoneEdit(const SfzEngine::Info& info, int region)
+{
+    const ProgramMap* prog = info.program.get();
+    if (!prog || region < 0 || region >= int(prog->regions.size())) return;
+    const auto& r = prog->regions[size_t(region)];
+    ImGui::Spacing();
+    ImGui::PushFont(m_fontLabel);
+    ImGui::TextColored(ColV(Th().textDim), "%s", Upper("Edit sample").c_str());
+    ImGui::PopFont();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+        ImGui::SetTooltip("Changes this zone's sample for this zone alone, in three steps, each left out at 0:\n"
+                          "length (time stretch), resampling (pitch and formants move together, like playing it faster),\n"
+                          "and a pitch shift that keeps the formants, with a formant shift of its own (Signalsmith Stretch).\n"
+                          "It is rendered in the background and heard at once; the file and the .sfz stay as they are\n"
+                          "until Apply all changes.");
+    std::string why;
+    if (!CanEditZone(*prog, info.path, region, &why))
+    {
+        ImGui::TextDisabled("%s", why.c_str());
+        return;
+    }
+    SampleEdit cur;
+    cur.region = region;
+    cur.sample = r.sample;
+    for (const SampleEdit& e : m_plugin.Engine().GetEdits())
+        if (e.region == region && e.sample == r.sample) cur = e;
+    if (!m_editDragging || m_editDraft.region != region) m_editDraft = cur;
+    SampleEdit& d = m_editDraft;
+    bool commit = false, dragging = false;
+    const float w = std::max(120 * m_scale, ImGui::GetContentRegionAvail().x - 110 * m_scale);
+    auto slider = [&](const char* label, const char* id, float* v, float lo, float hi, const char* fmt, ImGuiSliderFlags flags, float neutral,
+                      const char* tip) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(label);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s", tip);
+        ImGui::SameLine(100 * m_scale);
+        ImGui::SetNextItemWidth(w);
+        ImGui::SliderFloat(id, v, lo, hi, fmt, flags | ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+            ImGui::SetTooltip("%s\nCtrl+click to type a value, right-click to set it back.", tip);
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+        {
+            *v = neutral;
+            commit = true;
+        }
+        dragging = dragging || ImGui::IsItemActive();
+        commit = commit || ImGui::IsItemDeactivatedAfterEdit();
+    };
+    ImGui::PushID("zoneEdit");
+    slider("Length", "##len", &d.stretch, 0.25f, 4.0f, "x %.3f", ImGuiSliderFlags_Logarithmic, 1.0f,
+           "Time stretch: 2 makes the sample twice as long, 0.5 half as long; the pitch stays.");
+    slider("Resample", "##rs", &d.resample, -24.0f, 24.0f, "%+.2f st", 0, 0.0f,
+           "Pitch shift by resampling, in semitones: the formants move with the pitch (and the sample gets shorter going up).");
+    slider("Pitch", "##pitch", &d.pitch, -24.0f, 24.0f, "%+.2f st", 0, 0.0f,
+           "Pitch shift that keeps the formants where they are, in semitones (cents as decimals: 0.10 = 10 cents).");
+    slider("Formants", "##formant", &d.formant, -24.0f, 24.0f, "%+.2f st", 0, 0.0f,
+           "Moves the formants on their own, in semitones, on top of the pitch shift.");
+    m_editDragging = dragging;
+    bool bypass = d.bypass;
+    if (ImGui::Checkbox("Bypass", &bypass))
+    {
+        d.bypass = bypass;
+        commit = true;
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("Hear this zone without its edit (A/B); the edit is kept.");
+    ImGui::SameLine();
+    bool inTune = d.inTune;
+    if (ImGui::Checkbox("Keep in tune", &inTune))
+    {
+        d.inTune = inTune;
+        commit = true;
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+        ImGui::SetTooltip("On: the zone's root key moves with the pitch shift (the cents left over go to its tune),\n"
+                          "so its keys play the notes they did and only the sound changes.\n"
+                          "Off: the zone plays higher or lower by the shift, to retune a sample that is off.");
+    // a zone that plays a sample far from where it was recorded: the shift split the way that sounded
+    // best on pianos, 40% of it by resampling (the formants move that far), the rest keeping them
+    const int target = (int(r.loKey) + int(r.hiKey)) / 2;
+    if ((r.keyCenter < r.loKey || r.keyCenter > r.hiKey) && r.loKey <= r.hiKey)
+    {
+        ImGui::SameLine();
+        const float D = float(target - int(r.keyCenter));
+        if (SmallButton(("Match " + NoteName(target)).c_str()))
+        {
+            d.resample = std::round(0.4f * D * 100.0f) / 100.0f;
+            d.pitch = D - d.resample;
+            d.formant = 0;
+            d.inTune = true;
+            commit = true;
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+            ImGui::SetTooltip("This zone plays a sample recorded on %s around %s: shift it %+.0f semitones,\n"
+                              "40%% of it by resampling and the rest keeping the formants, so the formants move 40%% of the way.",
+                              NoteName(r.keyCenter).c_str(), NoteName(target).c_str(), double(D));
+    }
+    if (!cur.Identity() || cur.bypass)
+    {
+        ImGui::SameLine();
+        if (SmallButton("Reset"))
+        {
+            d = SampleEdit();
+            d.region = region;
+            d.sample = r.sample;
+            commit = true;
+        }
+    }
+    // how this zone's edit stands
+    if (!cur.Identity())
+    {
+        std::string line;
+        uint32_t color = Th().textDim;
+        const EditPlan* plan = info.edits.get();
+        int state = -1;
+        if (plan)
+            for (size_t i = 0; i < plan->jobs.size(); ++i)
+                if (plan->jobs[i].region == region) state = plan->state[i].load(std::memory_order_acquire);
+        if (cur.bypass)
+            line = "Bypassed: the zone plays its sample as it is";
+        else if (!m_plugin.Engine().EditsOn())
+            line = "Sample edits are not heard now (Hear sample edits)";
+        else if (state == 0 || state < 0)
+            line = "Rendering...";
+        else if (state == 2)
+        {
+            line = "Could not be rendered";
+            color = Th().error;
+        }
+        else if (!info.editsPlaying)
+            line = "Loading...";
+        else
+        {
+            char t[96];
+            std::snprintf(t, sizeof t, "Playing the edited sample (%.2fx as long)", cur.LengthRatio());
+            line = t;
+            color = Th().ok;
+        }
+        ImGui::PushFont(m_fontSmall);
+        ImGui::TextColored(ColV(color), "%s", line.c_str());
+        ImGui::PopFont();
+    }
+    // copies of the zone, each with an edit of its own
+    if (SmallButton("Duplicate")) CopyZone(info, region, false);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+        ImGui::SetTooltip("Puts a copy of this zone right after it in the .sfz (with undo): a layer on the same keys.\n"
+                          "Drag it on the map to other keys or velocities, and give it an edit of its own.");
+    if (r.loKey < r.hiKey)
+    {
+        ImGui::SameLine();
+        if (SmallButton("One zone per key")) CopyZone(info, region, true);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+            ImGui::SetTooltip("Splits this zone into %d zones of one key each, all playing this sample from the same root,\n"
+                              "so each key can get an edit of its own.",
+                              int(r.hiKey) - int(r.loKey) + 1);
+    }
+    ImGui::PopID();
+    if (commit)
+    {
+        m_editDragging = false;
+        d.stretch = std::clamp(std::round(d.stretch * 1000.0f) / 1000.0f, 0.25f, 4.0f);
+        for (float* v : {&d.resample, &d.pitch, &d.formant}) *v = std::clamp(std::round(*v * 100.0f) / 100.0f, -24.0f, 24.0f);
+        SetZoneEdit(info, d);
+    }
+}
+
+void EditorUi::CopyZone(const SfzEngine::Info& info, int region, bool perKey)
+{
+    const ProgramMap* prog = info.program.get();
+    if (!prog) return;
+    std::string content;
+    if (!ReadWholeFile(info.path, content))
+    {
+        m_mapStatus = "Could not read " + FileNameOf(info.path) + ".";
+        return;
+    }
+    std::vector<TextEdit> edits;
+    int added = 0;
+    std::string error;
+    if (!ZoneCopyEdits(*prog, info.path, content, region, perKey, edits, added, error))
+    {
+        m_mapStatus = error;
+        return;
+    }
+    const std::vector<SampleEdit> before = m_plugin.Engine().GetEdits();
+    const bool on = m_plugin.Engine().EditsOn();
+    if (!EditSfz(info, edits, perKey ? "One zone per key" : "Duplicate zone")) return;
+    // the regions after it moved down; the copies take the zone's edit along
+    std::vector<SampleEdit> next;
+    for (SampleEdit e : before)
+    {
+        const bool own = e.region == region && e.sample == prog->regions[size_t(region)].sample;
+        if (e.region > region) e.region += added;
+        next.push_back(e);
+        if (own)
+            for (int k = 1; k <= added; ++k)
+            {
+                SampleEdit c = e;
+                c.region = region + k;
+                next.push_back(c);
+            }
+    }
+    m_plugin.SetEdits(next, on);
+    if (!perKey) m_mapSelected = region + 1;
+    m_applyPath = info.path; // the note below shows for this instrument
+    m_mapNote = perKey ? "Split into " + std::to_string(added + 1) + " zones, one per key." : std::string("Duplicated: drag the copy on the map.");
+}
+
+void EditorUi::ApplyEdits(const SfzEngine::Info& info)
 {
     namespace fs = std::filesystem;
-    const NotePlan* plan = info.notes.get();
+    const EditPlan* plan = info.edits.get();
     const ProgramMap* prog = info.program.get();
     if (!plan || !prog) return;
     m_mapStatus.clear();
@@ -7432,7 +7658,7 @@ void EditorUi::ApplyNotes(const SfzEngine::Info& info)
         m_mapStatus = "The .sfz has changed since it was loaded; load it again first.";
         return;
     }
-    // the files the program plays: a rendered note never takes one's name
+    // the files the program plays: an edited sample never takes one's name
     const fs::path folder = FsPath(info.path).parent_path();
     std::set<std::string> used;
     for (const auto& r : prog->regions)
@@ -7441,8 +7667,9 @@ void EditorUi::ApplyNotes(const SfzEngine::Info& info)
             const fs::path rel = FsPath(r.sample);
             used.insert(PathKey(rel.is_absolute() ? rel : folder / rel));
         }
+    for (const auto& j : plan->jobs) used.insert(PathKey(FsPath(j.source)));
 
-    std::vector<NoteJob> jobs;
+    std::vector<EditJob> jobs;
     std::vector<std::string> values;
     std::map<std::string, std::string> written; // destination -> the cache file it holds
     std::vector<fs::path> created;              // files that were not there before
@@ -7453,9 +7680,9 @@ void EditorUi::ApplyNotes(const SfzEngine::Info& info)
     for (size_t i = 0; i < plan->jobs.size(); ++i)
     {
         if (plan->state[i].load(std::memory_order_acquire) != 1) continue;
-        const NoteJob& job = plan->jobs[i];
+        const EditJob& job = plan->jobs[i];
         const fs::path dir = FsPath(job.source).parent_path();
-        const std::string base = AppliedNoteName(job);
+        const std::string base = AppliedEditName(job);
         std::string name = base;
         fs::path dest;
         for (int n = 2;; ++n)
@@ -7483,27 +7710,34 @@ void EditorUi::ApplyNotes(const SfzEngine::Info& info)
             written[key] = job.cacheFile;
         }
         jobs.push_back(job);
-        values.push_back(AppliedNoteValue(*prog, job, name));
+        values.push_back(AppliedEditValue(*prog, job.region, name));
     }
     std::vector<TextEdit> edits;
     std::string error;
-    if (jobs.empty() || !NoteZoneEdits(*prog, info.path, content, jobs, values, false, edits, error))
+    if (jobs.empty() || !EditZoneEdits(*prog, info.path, content, jobs, values, edits, error))
     {
         undoFiles();
-        m_mapStatus = jobs.empty() ? "No note to apply." : error;
+        m_mapStatus = jobs.empty() ? "No edit to apply." : error;
         return;
     }
-    if (!EditSfz(info, edits, "Apply the rendered notes"))
+    std::vector<SampleEdit> left = m_plugin.Engine().GetEdits();
+    const bool on = m_plugin.Engine().EditsOn();
+    if (!EditSfz(info, edits, "Apply the sample edits"))
     {
         undoFiles();
         if (m_mapStatus.empty()) m_mapStatus = "Could not change the .sfz.";
         return;
     }
+    // the applied zones play their new files as they are now: their edits are done
+    left.erase(std::remove_if(left.begin(), left.end(),
+                              [&](const SampleEdit& e) { return std::any_of(jobs.begin(), jobs.end(), [&](const EditJob& j) { return j.region == e.region; }); }),
+               left.end());
+    m_plugin.SetEdits(left, on);
     m_applyReloading = true;
     m_applyPath = info.path;
     m_applyProgram = info.program;
     m_applyWritten = int(written.size());
-    m_mapNote = "Applied: " + std::to_string(m_applyWritten) + (m_applyWritten == 1 ? " note written" : " notes written") + ", the .sfz changed.";
+    m_mapNote = "Applied: " + std::to_string(m_applyWritten) + (m_applyWritten == 1 ? " sample written" : " samples written") + ", the .sfz changed.";
 }
 
 void EditorUi::FindUnusedSamples(const SfzEngine::Info& info)

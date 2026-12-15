@@ -68,14 +68,9 @@ std::filesystem::path U8(const std::string& s)
 #endif
 }
 
-std::string GenericU8(const std::filesystem::path& p)
-{
-    const auto u = p.generic_u8string();
-    return std::string(u.begin(), u.end());
-}
 } // namespace
 
-SfzEngine::SfzEngine() : m_pool([this](uint64_t generation) { NotesRendered(generation); })
+SfzEngine::SfzEngine() : m_pool([this](uint64_t generation) { EditsRendered(generation); })
 {
     m_thread = std::thread([this] { LoaderThread(); });
 }
@@ -134,37 +129,49 @@ std::string SfzEngine::RequestedPath() const
     return m_requestedPath;
 }
 
-void SfzEngine::SetNoteSettings(const NoteSettings& s)
+void SfzEngine::SetEdits(const std::string& path, const std::vector<SampleEdit>& edits, bool on)
 {
-    std::string path;
     {
         std::lock_guard<std::mutex> lk(m_infoMutex);
-        if (s == m_noteSettings) return;
-        m_noteSettings = s;
-        path = m_requestedPath;
+        if (path == m_editsPath && on == m_editsOn && edits == m_edits) return;
+        m_editsPath = path;
+        m_edits = edits;
+        m_editsOn = on;
+        if (m_info.status != Status::Ready || m_info.path != path) return; // the load of path plans them
     }
-    if (!path.empty()) RequestLoad(path);
+    {
+        std::lock_guard<std::mutex> lk(m_queueMutex);
+        m_hasReplan = true;
+        m_busy.store(true, std::memory_order_release);
+    }
+    m_queueCv.notify_all();
 }
 
-NoteSettings SfzEngine::GetNoteSettings() const
+std::vector<SampleEdit> SfzEngine::GetEdits() const
 {
     std::lock_guard<std::mutex> lk(m_infoMutex);
-    return m_noteSettings;
+    return m_edits;
 }
 
-std::shared_ptr<const std::vector<NoteOrigin>> SfzEngine::NoteOrigins(uint32_t& serial) const
+bool SfzEngine::EditsOn() const
 {
     std::lock_guard<std::mutex> lk(m_infoMutex);
-    serial = m_originsSerial;
-    return m_origins;
+    return m_editsOn;
 }
 
-void SfzEngine::NotesRendered(uint64_t generation)
+std::shared_ptr<const std::vector<uint8_t>> SfzEngine::EditedRegions(uint32_t& serial) const
+{
+    std::lock_guard<std::mutex> lk(m_infoMutex);
+    serial = m_editedSerial;
+    return m_edited;
+}
+
+void SfzEngine::EditsRendered(uint64_t generation)
 {
     {
         std::lock_guard<std::mutex> lk(m_queueMutex);
-        m_hasNotes = true;
-        m_notesGeneration = generation;
+        m_hasRendered = true;
+        m_renderedGeneration = generation;
         m_busy.store(true, std::memory_order_release);
     }
     m_queueCv.notify_all();
@@ -175,26 +182,35 @@ void SfzEngine::LoaderThread()
     std::unique_lock<std::mutex> lk(m_queueMutex);
     for (;;)
     {
-        m_queueCv.wait(lk, [this] { return m_quit || m_hasRequest || m_hasNotes; });
+        m_queueCv.wait(lk, [this] { return m_quit || m_hasRequest || m_hasRendered || m_hasReplan; });
         if (m_quit) break;
         if (m_hasRequest)
         {
             const std::string path = m_pendingPath;
             m_hasRequest = false;
-            m_hasNotes = false; // the load plans its own
+            m_hasRendered = false; // the load plans its own
+            m_hasReplan = false;
             lk.unlock();
             DoLoad(path);
             lk.lock();
         }
-        else
+        else if (m_hasReplan)
         {
-            const uint64_t generation = m_notesGeneration;
-            m_hasNotes = false;
+            m_hasReplan = false;
+            m_hasRendered = false; // of the plan before
             lk.unlock();
-            DoNotes(generation);
+            PlanEditsNow();
             lk.lock();
         }
-        if (!m_hasRequest && !m_hasNotes)
+        else
+        {
+            const uint64_t generation = m_renderedGeneration;
+            m_hasRendered = false;
+            lk.unlock();
+            DoEdits(generation);
+            lk.lock();
+        }
+        if (!m_hasRequest && !m_hasRendered && !m_hasReplan)
         {
             m_busy.store(false, std::memory_order_release);
             m_idleCv.notify_all();
@@ -213,7 +229,15 @@ void SfzEngine::DoLoad(const std::string& path)
     {
         std::lock_guard<std::mutex> lk(m_infoMutex);
         m_plan.reset();
+        m_edited.reset();
+        if (m_editsPath != path)
+        {
+            m_edits.clear(); // of another instrument
+            m_editsPath = path;
+        }
     }
+    m_editsLoaded = false;
+    m_content.clear();
 
     if (path.empty())
     {
@@ -270,56 +294,68 @@ void SfzEngine::DoLoad(const std::string& path)
         }
     }
 
-    // notes between zones: what to render, and whether the cache has them all already
-    std::shared_ptr<NotePlan> plan;
-    if (info.status == Status::Ready && info.program)
-    {
-        const NoteSettings settings = GetNoteSettings();
-        std::vector<NoteJob> jobs = PlanNotes(*info.program, path, settings, NoteCacheDir());
-        std::string content;
-        if (!jobs.empty() && ReadFileText(U8(path), content))
-        {
-            plan = std::make_shared<NotePlan>();
-            plan->path = path;
-            plan->content = std::move(content);
-            plan->settings = settings;
-            plan->jobs = std::move(jobs);
-            plan->state.reset(new std::atomic<uint8_t>[plan->jobs.size()]);
-            int cached = 0;
-            for (size_t i = 0; i < plan->jobs.size(); ++i)
-            {
-                std::error_code ec;
-                const bool have = std::filesystem::is_regular_file(U8(plan->jobs[i].cacheFile), ec);
-                plan->state[i].store(have ? 1 : 0, std::memory_order_relaxed);
-                cached += have ? 1 : 0;
-            }
-            plan->done.store(cached, std::memory_order_relaxed);
-            plan->tried.store(cached, std::memory_order_relaxed);
-            std::vector<std::string> keep;
-            for (const auto& j : plan->jobs) keep.push_back(j.cacheFile);
-            PruneNoteCache(NoteCacheDir(), uint64_t(4) << 30, keep);
-        }
-    }
-
+    if (info.status == Status::Ready) ReadFileText(U8(path), m_content);
     {
         std::lock_guard<std::mutex> lk(m_infoMutex);
         if (m_requestedPath != path) return; // ignore results of superseded requests
-        if (plan) plan->generation = ++m_generation;
-        m_plan = plan;
-        m_origins.reset();
-        info.notes = plan;
         m_info = std::move(info);
     }
-    if (!plan) return;
+    PlanEditsNow();
+}
+
+void SfzEngine::PlanEditsNow()
+{
+    std::string path;
+    std::shared_ptr<const ProgramMap> program;
+    std::vector<SampleEdit> edits;
+    bool on = true;
+    {
+        std::lock_guard<std::mutex> lk(m_infoMutex);
+        if (m_info.status != Status::Ready || !m_info.program) return;
+        path = m_info.path;
+        program = m_info.program;
+        if (m_editsPath == path) edits = m_edits;
+        on = m_editsOn;
+    }
+    m_pool.Cancel();
+    auto plan = std::make_shared<EditPlan>();
+    plan->path = path;
+    plan->content = m_content;
+    if (on && !m_content.empty()) plan->jobs = PlanEdits(*program, path, edits, EditCacheDir());
+    plan->state.reset(new std::atomic<uint8_t>[std::max<size_t>(plan->jobs.size(), 1)]);
+    int cached = 0;
+    for (size_t i = 0; i < plan->jobs.size(); ++i)
+    {
+        std::error_code ec;
+        const bool have = std::filesystem::is_regular_file(U8(plan->jobs[i].cacheFile), ec);
+        plan->state[i].store(have ? 1 : 0, std::memory_order_relaxed);
+        cached += have ? 1 : 0;
+    }
+    plan->done.store(cached, std::memory_order_relaxed);
+    plan->tried.store(cached, std::memory_order_relaxed);
+    if (!plan->jobs.empty())
+    {
+        std::vector<std::string> keep;
+        for (const auto& j : plan->jobs) keep.push_back(j.cacheFile);
+        PruneEditCache(EditCacheDir(), uint64_t(4) << 30, keep);
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_infoMutex);
+        if (m_info.path != path) return;
+        plan->generation = ++m_generation;
+        m_plan = plan;
+        m_info.edits = plan;
+        m_info.editsError.clear();
+    }
     if (plan->tried.load(std::memory_order_acquire) == int(plan->jobs.size()))
-        DoNotes(plan->generation); // all in the cache: in at once
+        DoEdits(plan->generation); // all in the cache (or none to render): in at once
     else
         m_pool.Start(plan);
 }
 
-void SfzEngine::DoNotes(uint64_t generation)
+void SfzEngine::DoEdits(uint64_t generation)
 {
-    std::shared_ptr<NotePlan> plan;
+    std::shared_ptr<EditPlan> plan;
     std::shared_ptr<const ProgramMap> program;
     {
         std::lock_guard<std::mutex> lk(m_infoMutex);
@@ -327,45 +363,68 @@ void SfzEngine::DoNotes(uint64_t generation)
         plan = m_plan;
         program = m_info.program;
     }
-    // the notes that rendered, with their cache files as the samples
-    std::vector<NoteJob> jobs;
+    // the edits that rendered, with their cache files as the samples
+    std::vector<EditJob> jobs;
     std::vector<std::string> values;
+    std::string error;
     for (size_t i = 0; i < plan->jobs.size(); ++i)
         if (plan->state[i].load(std::memory_order_acquire) == 1)
         {
+            const std::string v = LiveSampleValue(*program, plan->path, plan->jobs[i].region, plan->jobs[i].cacheFile);
+            if (v.empty())
+            {
+                error = "The cache folder is on another drive than the samples of a zone under a default_path; that zone plays as it is";
+                continue;
+            }
             jobs.push_back(plan->jobs[i]);
-            values.push_back(GenericU8(U8(plan->jobs[i].cacheFile)));
+            values.push_back(v);
         }
-    std::string error;
+    if (jobs.empty() && !m_editsLoaded)
+    {
+        // nothing to put in, and the synth plays the file as written already
+        std::lock_guard<std::mutex> lk(m_infoMutex);
+        if (!m_plan || m_plan->generation != generation) return;
+        m_info.editsPlaying = false;
+        std::lock_guard<std::mutex> el(plan->errorMutex);
+        m_info.editsError = !plan->firstError.empty() ? plan->firstError : error;
+        return;
+    }
     std::vector<TextEdit> edits;
     std::string text = plan->content;
-    bool ok = !jobs.empty() && NoteZoneEdits(*program, plan->path, plan->content, jobs, values, true, edits, error) && ApplyTextEdits(text, edits, error);
-    std::shared_ptr<std::vector<NoteOrigin>> origins;
-    if (ok)
+    bool ok = EditZoneEdits(*program, plan->path, plan->content, jobs, values, edits, error) && ApplyTextEdits(text, edits, error);
+    if (!ok) text = plan->content; // the file as written
+    std::shared_ptr<std::vector<uint8_t>> edited;
     {
         std::lock_guard<std::mutex> render(m_renderMutex);
-        ok = m_synth.loadSfzString(plan->path, text) && m_synth.getNumRegions() > 0;
-        if (ok)
-            origins = std::make_shared<std::vector<NoteOrigin>>(ReadNoteOrigins(*program, m_synth.getRegionSummaries(), m_synth.getSourceBlocks()));
-        else
+        bool loaded = m_synth.loadSfzString(plan->path, text) && m_synth.getNumRegions() == int(program->regions.size());
+        if (!loaded && ok)
         {
-            error = "The instrument did not load with the rendered notes";
-            m_synth.loadSfzFile(plan->path); // back to the file as written
+            error = "The instrument did not load with the edited samples";
+            ok = false;
+            m_synth.loadSfzString(plan->path, plan->content);
+        }
+        m_editsLoaded = ok && !jobs.empty();
+        if (m_editsLoaded)
+        {
+            edited = std::make_shared<std::vector<uint8_t>>();
+            for (const EditJob& j : jobs)
+            {
+                const int id = program->regions[size_t(j.region)].id;
+                if (id < 0 || id > 1000000) continue;
+                if (size_t(id) >= edited->size()) edited->resize(size_t(id) + 1, 0);
+                (*edited)[size_t(id)] = 1;
+            }
         }
         ++m_synthSerial;
         std::lock_guard<std::mutex> lk(m_infoMutex);
-        m_origins = origins;
-        m_originsSerial = m_synthSerial;
+        m_edited = edited;
+        m_editedSerial = m_synthSerial;
     }
     std::lock_guard<std::mutex> lk(m_infoMutex);
     if (!m_plan || m_plan->generation != generation) return;
-    m_info.notesPlaying = ok;
-    if (error.empty() && !ok)
-    {
-        std::lock_guard<std::mutex> el(plan->errorMutex);
-        error = plan->firstError.empty() ? std::string("No note could be rendered") : plan->firstError;
-    }
-    m_info.notesError = ok ? std::string() : error;
+    m_info.editsPlaying = m_editsLoaded;
+    std::lock_guard<std::mutex> el(plan->errorMutex);
+    m_info.editsError = !plan->firstError.empty() ? plan->firstError : error;
 }
 
 } // namespace scp

@@ -108,11 +108,18 @@ private:
     void DrawVolumeValue(ImVec2 p, float w, float h);
     void DrawAbout();
     void DrawSettings();
-    /// Notes between zones, on the Mapping page: on or off, how far the formants move, how far the
-    /// rendering is, and "Apply all changes".
-    void DrawNotesBar(const SfzEngine::Info& info);
-    /// Writes the rendered notes next to their samples and their zones into the .sfz.
-    void ApplyNotes(const SfzEngine::Info& info);
+    /// Sample edits, on the Mapping page: hear them or not, how far the rendering is, and "Apply all
+    /// changes".
+    void DrawEditsBar(const SfzEngine::Info& info);
+    /// The selected zone's edit: length, resampling, pitch with the formants kept, formants; A/B;
+    /// copies of the zone.
+    void DrawZoneEdit(const SfzEngine::Info& info, int region);
+    /// Sets (or, when it changes nothing, drops) a zone's edit.
+    void SetZoneEdit(const SfzEngine::Info& info, const SampleEdit& e);
+    /// A copy of the zone right after it, or the zone split into one zone per key; edits follow.
+    void CopyZone(const SfzEngine::Info& info, int region, bool perKey);
+    /// Writes the edited samples next to their sources and points their zones at them in the .sfz.
+    void ApplyEdits(const SfzEngine::Info& info);
     /// After "Apply", once the instrument has loaded again: the samples in its folder nothing plays.
     void FindUnusedSamples(const SfzEngine::Info& info);
     /// The list of them, to move to the trash or keep.
@@ -283,12 +290,13 @@ private:
     std::string m_mapStatus;
     std::string m_mapNote; ///< a message that is not an error
     int m_mapReloads = 0;
-    // notes between zones
-    float m_noteShare = -1;                         ///< the slider while it is dragged (-1: the engine's)
+    // sample edits
+    SampleEdit m_editDraft;                         ///< the selected zone's edit while a slider is dragged
+    bool m_editDragging = false;
     bool m_applyReloading = false;                  ///< "Apply" wrote the .sfz; it loads again
     std::string m_applyPath;                        ///< the .sfz applied to
     std::shared_ptr<const ProgramMap> m_applyProgram; ///< the program before
-    int m_applyWritten = 0;                         ///< note files written
+    int m_applyWritten = 0;                         ///< edited files written
     struct UnusedFile
     {
         std::string path;  ///< UTF-8
@@ -299,7 +307,8 @@ private:
     std::vector<UnusedFile> m_unused;
     std::string m_unusedFolder, m_unusedSfz;
     bool m_openUnused = false;
-    bool m_devApplyNotes = false; ///< development aid: "Apply all changes" once the notes play
+    bool m_devApplyEdits = false; ///< development aid: "Apply all changes" once the edits play
+    std::string m_devEdit;        ///< development aid: an edit "region,stretch,resample,pitch,formant" to set once loaded
     std::string m_openInEditor; ///< opened in a text editor after the frame
     bool m_reloadOnChange = true;
     int m_mapView = 0; ///< 0 the map, 1 the list of samples, 2 the structure
@@ -319,6 +328,8 @@ private:
     struct MapUndo
     {
         std::string file, before, after, what;
+        std::vector<SampleEdit> edits; ///< the zone edits before: they follow the regions' order
+        bool editsOn = true;
     };
     std::vector<MapUndo> m_mapUndo;
     /// For the block the Sound tab writes to: how many of its zones set an opcode themselves.

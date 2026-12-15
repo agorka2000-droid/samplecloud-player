@@ -77,8 +77,8 @@ set(SCP_SOURCES
     src/logo_mask.cpp
     src/logo_mask.h
     src/local_scan.h
-    src/note_render.cpp
-    src/note_render.h
+    src/sample_edit.cpp
+    src/sample_edit.h
     src/params.cpp
     src/params.h
     src/player_plugin.cpp
@@ -236,17 +236,17 @@ if(SCP_BUILD_TESTS)
     scp_set_warnings(scp_mapping_test)
     set_target_properties(scp_mapping_test PROPERTIES FOLDER tools)
     add_test(NAME scp_mapping COMMAND scp_mapping_test)
-    # notes between zones: what is rendered, and the text that plays it
-    add_executable(scp_notes_test tools/scp_notes_test.cpp src/note_render.cpp src/sfz_sound.cpp)
-    target_include_directories(scp_notes_test PRIVATE src)
-    target_link_libraries(scp_notes_test PRIVATE sfizz::sfizz signalsmith-stretch)
-    target_compile_definitions(scp_notes_test PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+    # sample edits: what is rendered, the text that plays it, copies of a zone
+    add_executable(scp_edit_test tools/scp_edit_test.cpp src/sample_edit.cpp src/sfz_sound.cpp)
+    target_include_directories(scp_edit_test PRIVATE src)
+    target_link_libraries(scp_edit_test PRIVATE sfizz::sfizz signalsmith-stretch)
+    target_compile_definitions(scp_edit_test PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
     if(MSVC)
-        target_compile_options(scp_notes_test PRIVATE /bigobj)
+        target_compile_options(scp_edit_test PRIVATE /bigobj)
     endif()
-    scp_set_warnings(scp_notes_test)
-    set_target_properties(scp_notes_test PROPERTIES FOLDER tools)
-    add_test(NAME scp_notes COMMAND scp_notes_test)
+    scp_set_warnings(scp_edit_test)
+    set_target_properties(scp_edit_test PROPERTIES FOLDER tools)
+    add_test(NAME scp_edit COMMAND scp_edit_test)
     add_test(NAME scp_render
         COMMAND scp_test_host "${SCP_CLAP_PATH}" --out "${CMAKE_BINARY_DIR}/scp_test_render.wav"
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR})

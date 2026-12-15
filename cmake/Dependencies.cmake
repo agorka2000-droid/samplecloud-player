@@ -8,7 +8,7 @@
 #                 fetches nlohmann/json (MIT) and uses libcurl on macOS and Linux
 #   stb           nothings/stb (public domain / MIT), Linux only: stb_image decodes the covers
 #   Signalsmith   Signalsmith Stretch and Signalsmith Linear (MIT, header-only), fetched at configure
-#                 time: they render the notes between zones (src/note_render.cpp)
+#                 time: they render the sample edits (src/sample_edit.cpp)
 #
 # Offline builds: FETCHCONTENT_SOURCE_DIR_CLAP-WRAPPER / FETCHCONTENT_SOURCE_DIR_IMGUI /
 # FETCHCONTENT_SOURCE_DIR_SAMPLECLOUD / FETCHCONTENT_SOURCE_DIR_SIGNALSMITH-STRETCH /
@@ -63,7 +63,7 @@ FetchContent_Declare(clap-wrapper
     GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(clap-wrapper)
 
-# --- Signalsmith Stretch + Signalsmith Linear (MIT, header-only): notes between zones ---
+# --- Signalsmith Stretch + Signalsmith Linear (MIT, header-only): sample edits ---
 FetchContent_Declare(signalsmith-linear
     GIT_REPOSITORY https://github.com/Signalsmith-Audio/linear.git
     GIT_TAG 0.6.6
