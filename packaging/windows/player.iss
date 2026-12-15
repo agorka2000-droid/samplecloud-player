@@ -36,6 +36,7 @@ DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 LicenseFile={#StageDir}\LICENSE
+SetupIconFile={#SourcePath}..\..\resources\icon\player.ico
 OutputDir={#OutputDir}
 OutputBaseFilename=SampleCloud-Player-{#AppVersion}-windows-x64-setup
 Compression=lzma2/max

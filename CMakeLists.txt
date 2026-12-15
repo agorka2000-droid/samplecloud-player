@@ -159,7 +159,10 @@ if(SCP_BUILD_STANDALONE)
         STANDALONE_CONFIGURATIONS standalone "${SCP_NAME}" "${SCP_ID}"
         STANDALONE_WINDOW_SIZE "1120x640"
         STANDALONE_BACKGROUND_COLOR "#0D1015"
-        STANDALONE_MACOS_APP_CATEGORY "public.app-category.music")
+        STANDALONE_MACOS_APP_CATEGORY "public.app-category.music"
+        # the app's icon (drawn by tools/make_icon.py)
+        STANDALONE_WINDOWS_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon/player.ico"
+        STANDALONE_MACOS_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon/player.icns")
 endif()
 
 make_clapfirst_plugins(
@@ -179,6 +182,11 @@ make_clapfirst_plugins(
     AUV2_INSTRUMENT_TYPE "aumu"
     ${SCP_STANDALONE_ARGS}
 )
+if(APPLE AND TARGET SampleCloudPlayer_standalone)
+    # clap-wrapper copies the icon in as Resources/Icon.icns but leaves CFBundleIconFile empty
+    add_custom_command(TARGET SampleCloudPlayer_standalone POST_BUILD
+        COMMAND plutil -replace CFBundleIconFile -string Icon "$<TARGET_FILE_DIR:SampleCloudPlayer_standalone>/../Info.plist")
+endif()
 foreach(t SampleCloudPlayer_clap SampleCloudPlayer_vst3 SampleCloudPlayer_auv2 SampleCloudPlayer_standalone SampleCloudPlayer_all)
     if(TARGET ${t})
         set_target_properties(${t} PROPERTIES FOLDER plugin)
