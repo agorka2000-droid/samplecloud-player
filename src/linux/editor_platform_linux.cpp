@@ -5,6 +5,7 @@
 #include "../editor_platform.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -13,8 +14,11 @@
 #include <fstream>
 #include <iterator>
 
+#include <ctime>
+
 #include <fcntl.h>
 #include <spawn.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -316,5 +320,105 @@ bool DecodeImage(const std::string& utf8Path, int& width, int& height, std::vect
     stbi_image_free(pixels);
     return ok;
 }
+
+namespace
+{
+/// A path as a trashinfo Path= wants it: bytes other than unreserved ones and '/' as %XX.
+std::string PercentEncode(const std::string& s)
+{
+    static const char* hex = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : s)
+        if (std::isalnum(c) || c == '/' || c == '-' || c == '_' || c == '.' || c == '~')
+            out += char(c);
+        else
+        {
+            out += '%';
+            out += hex[c >> 4];
+            out += hex[c & 15];
+        }
+    return out;
+}
+
+/// Moves one file into a trash folder (files/ and info/ under it), as the freedesktop.org trash
+/// specification has it: the .trashinfo first, made so that no other file has its name, then the file.
+bool TrashInto(const fs::path& trash, const fs::path& file, int& err)
+{
+    std::error_code ec;
+    fs::create_directories(trash / "files", ec);
+    fs::create_directories(trash / "info", ec);
+    ::chmod(trash.c_str(), 0700);
+    const std::string stem = file.stem().string(), ext = file.extension().string();
+    for (int n = 1; n < 10000; ++n)
+    {
+        const std::string name = n == 1 ? file.filename().string() : stem + "." + std::to_string(n) + ext;
+        const fs::path info = trash / "info" / (name + ".trashinfo");
+        const int fd = ::open(info.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (fd < 0)
+        {
+            if (errno == EEXIST) continue;
+            err = errno;
+            return false;
+        }
+        char date[32];
+        const std::time_t now = std::time(nullptr);
+        std::tm tm{};
+        localtime_r(&now, &tm);
+        std::strftime(date, sizeof date, "%Y-%m-%dT%H:%M:%S", &tm);
+        const std::string text = "[Trash Info]\nPath=" + PercentEncode(fs::absolute(file).string()) + "\nDeletionDate=" + date + "\n";
+        const bool wrote = ::write(fd, text.data(), text.size()) == ssize_t(text.size());
+        ::close(fd);
+        const fs::path target = trash / "files" / name;
+        if (wrote && !fs::exists(target, ec) && ::rename(file.c_str(), target.c_str()) == 0) return true;
+        err = wrote ? errno : EIO;
+        ::unlink(info.c_str());
+        if (wrote && fs::exists(target, ec)) continue; // a file of that name, without its info
+        return false;
+    }
+    err = EEXIST;
+    return false;
+}
+} // namespace
+
+bool MoveToTrash(void* nativeParent, const std::vector<std::string>& utf8Paths, int& moved, std::string& error)
+{
+    (void)nativeParent;
+    moved = 0;
+    const char* dataHome = std::getenv("XDG_DATA_HOME");
+    const char* home = std::getenv("HOME");
+    const fs::path homeTrash = dataHome && *dataHome ? fs::path(dataHome) / "Trash" : fs::path(home ? home : "") / ".local/share/Trash";
+    for (const std::string& p : utf8Paths)
+    {
+        const fs::path file = fs::absolute(fs::u8path(p));
+        int err = 0;
+        bool ok = TrashInto(homeTrash, file, err);
+        if (!ok && err == EXDEV)
+        {
+            // another file system: the trash at the top of it, $topdir/.Trash-$uid
+            struct stat st{};
+            fs::path top = file.parent_path();
+            if (::stat(top.c_str(), &st) == 0)
+            {
+                const dev_t dev = st.st_dev;
+                while (top.has_parent_path() && top.parent_path() != top)
+                {
+                    struct stat up{};
+                    if (::stat(top.parent_path().c_str(), &up) != 0 || up.st_dev != dev) break;
+                    top = top.parent_path();
+                }
+                ok = TrashInto(top / (".Trash-" + std::to_string(::getuid())), file, err);
+            }
+        }
+        if (!ok)
+        {
+            error = "Could not move " + file.filename().string() + " to the Trash (" + std::strerror(err) + ")";
+            return false;
+        }
+        ++moved;
+    }
+    return true;
+}
+
+const char* TrashName() { return "Trash"; }
 
 } // namespace scp::platform

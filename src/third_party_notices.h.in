@@ -5,4 +5,6 @@ namespace scp
 {
 inline const char* const kSfizzLicense = R"SFZLICENSE(@SFIZZ_LICENSE_TEXT@)SFZLICENSE";
 inline const char* const kFontLicense = R"FONTLICENSE(@SCP_FONT_LICENSE_TEXT@)FONTLICENSE";
+inline const char* const kStretchLicense = R"STRETCHLICENSE(@SCP_STRETCH_LICENSE_TEXT@)STRETCHLICENSE";
+inline const char* const kLinearLicense = R"LINEARLICENSE(@SCP_LINEAR_LICENSE_TEXT@)LINEARLICENSE";
 } // namespace scp

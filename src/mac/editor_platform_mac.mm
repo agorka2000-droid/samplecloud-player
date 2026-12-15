@@ -170,4 +170,28 @@ bool DecodeImage(const std::string& utf8Path, int& width, int& height, std::vect
     return ok;
 }
 
+bool MoveToTrash(void* nativeParent, const std::vector<std::string>& utf8Paths, int& moved, std::string& error)
+{
+    (void)nativeParent;
+    moved = 0;
+    @autoreleasepool
+    {
+        for (const std::string& p : utf8Paths)
+        {
+            NSURL* url = [NSURL fileURLWithPath:ToNs(p)];
+            NSError* err = nil;
+            if (![[NSFileManager defaultManager] trashItemAtURL:url resultingItemURL:nil error:&err])
+            {
+                error = "Could not move " + std::string(url.lastPathComponent.UTF8String ?: "") + " to the Trash" +
+                        (err ? std::string(": ") + (err.localizedDescription.UTF8String ?: "") : std::string());
+                return false;
+            }
+            ++moved;
+        }
+    }
+    return true;
+}
+
+const char* TrashName() { return "Trash"; }
+
 } // namespace scp::platform

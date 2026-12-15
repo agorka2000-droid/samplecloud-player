@@ -42,6 +42,8 @@ string(TIMESTAMP SCP_YEAR "%Y")
 configure_file(src/plugin_info.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/plugin_info.h @ONLY)
 file(READ ${SCP_SFIZZ_DIR}/LICENSE SFIZZ_LICENSE_TEXT)
 file(READ ${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/OFL.txt SCP_FONT_LICENSE_TEXT)
+file(READ ${signalsmith-stretch_SOURCE_DIR}/LICENSE.txt SCP_STRETCH_LICENSE_TEXT)
+file(READ ${signalsmith-linear_SOURCE_DIR}/LICENSE.txt SCP_LINEAR_LICENSE_TEXT)
 configure_file(src/third_party_notices.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/third_party_notices.h @ONLY)
 include(cmake/EmbedFiles.cmake)
 set(SCP_FONT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts)
@@ -75,6 +77,8 @@ set(SCP_SOURCES
     src/logo_mask.cpp
     src/logo_mask.h
     src/local_scan.h
+    src/note_render.cpp
+    src/note_render.h
     src/params.cpp
     src/params.h
     src/player_plugin.cpp
@@ -126,7 +130,10 @@ add_library(SampleCloudPlayer-impl STATIC ${SCP_SOURCES})
 target_include_directories(SampleCloudPlayer-impl PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(SampleCloudPlayer-impl
     PUBLIC clap clap-wrapper-extensions
-    PRIVATE sfizz::sfizz samplecloud::samplecloud)
+    PRIVATE sfizz::sfizz samplecloud::samplecloud signalsmith-stretch)
+if(MSVC)
+    target_compile_options(SampleCloudPlayer-impl PRIVATE /bigobj) # Signalsmith's templates
+endif()
 if(WIN32)
     target_link_libraries(SampleCloudPlayer-impl PRIVATE scp_imgui ole32 shell32 shlwapi uuid windowscodecs)
     target_compile_definitions(SampleCloudPlayer-impl PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
@@ -229,7 +236,20 @@ if(SCP_BUILD_TESTS)
     scp_set_warnings(scp_mapping_test)
     set_target_properties(scp_mapping_test PROPERTIES FOLDER tools)
     add_test(NAME scp_mapping COMMAND scp_mapping_test)
+    # notes between zones: what is rendered, and the text that plays it
+    add_executable(scp_notes_test tools/scp_notes_test.cpp src/note_render.cpp src/sfz_sound.cpp)
+    target_include_directories(scp_notes_test PRIVATE src)
+    target_link_libraries(scp_notes_test PRIVATE sfizz::sfizz signalsmith-stretch)
+    target_compile_definitions(scp_notes_test PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+    if(MSVC)
+        target_compile_options(scp_notes_test PRIVATE /bigobj)
+    endif()
+    scp_set_warnings(scp_notes_test)
+    set_target_properties(scp_notes_test PROPERTIES FOLDER tools)
+    add_test(NAME scp_notes COMMAND scp_notes_test)
     add_test(NAME scp_render
         COMMAND scp_test_host "${SCP_CLAP_PATH}" --out "${CMAKE_BINARY_DIR}/scp_test_render.wav"
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+    # rendered notes go to the build tree, not the user's cache
+    set_tests_properties(scp_render PROPERTIES ENVIRONMENT "SCP_RENDER_CACHE=${CMAKE_BINARY_DIR}/test-rendered-notes")
 endif()

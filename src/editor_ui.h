@@ -108,6 +108,15 @@ private:
     void DrawVolumeValue(ImVec2 p, float w, float h);
     void DrawAbout();
     void DrawSettings();
+    /// Notes between zones, on the Mapping page: on or off, how far the formants move, how far the
+    /// rendering is, and "Apply all changes".
+    void DrawNotesBar(const SfzEngine::Info& info);
+    /// Writes the rendered notes next to their samples and their zones into the .sfz.
+    void ApplyNotes(const SfzEngine::Info& info);
+    /// After "Apply", once the instrument has loaded again: the samples in its folder nothing plays.
+    void FindUnusedSamples(const SfzEngine::Info& info);
+    /// The list of them, to move to the trash or keep.
+    void DrawUnusedSamples();
     /// The Mapping page: the program's zones by key and velocity, one layer at a time, and the
     /// opcodes of the selected one.
     void DrawMapping();
@@ -272,7 +281,25 @@ private:
     LayerChoice m_mapChoice;
     int m_mapSelected = -1; ///< region index
     std::string m_mapStatus;
+    std::string m_mapNote; ///< a message that is not an error
     int m_mapReloads = 0;
+    // notes between zones
+    float m_noteShare = -1;                         ///< the slider while it is dragged (-1: the engine's)
+    bool m_applyReloading = false;                  ///< "Apply" wrote the .sfz; it loads again
+    std::string m_applyPath;                        ///< the .sfz applied to
+    std::shared_ptr<const ProgramMap> m_applyProgram; ///< the program before
+    int m_applyWritten = 0;                         ///< note files written
+    struct UnusedFile
+    {
+        std::string path;  ///< UTF-8
+        std::string shown; ///< relative to the folder
+        int64_t bytes = 0;
+        bool trash = true;
+    };
+    std::vector<UnusedFile> m_unused;
+    std::string m_unusedFolder, m_unusedSfz;
+    bool m_openUnused = false;
+    bool m_devApplyNotes = false; ///< development aid: "Apply all changes" once the notes play
     std::string m_openInEditor; ///< opened in a text editor after the frame
     bool m_reloadOnChange = true;
     int m_mapView = 0; ///< 0 the map, 1 the list of samples, 2 the structure

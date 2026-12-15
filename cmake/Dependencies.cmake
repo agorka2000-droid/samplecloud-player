@@ -7,9 +7,12 @@
 #   samplecloud   samplecloud-cpp (MIT), the sample.cloud API client, fetched at configure time; it
 #                 fetches nlohmann/json (MIT) and uses libcurl on macOS and Linux
 #   stb           nothings/stb (public domain / MIT), Linux only: stb_image decodes the covers
+#   Signalsmith   Signalsmith Stretch and Signalsmith Linear (MIT, header-only), fetched at configure
+#                 time: they render the notes between zones (src/note_render.cpp)
 #
 # Offline builds: FETCHCONTENT_SOURCE_DIR_CLAP-WRAPPER / FETCHCONTENT_SOURCE_DIR_IMGUI /
-# FETCHCONTENT_SOURCE_DIR_SAMPLECLOUD, CLAP_SDK_ROOT and
+# FETCHCONTENT_SOURCE_DIR_SAMPLECLOUD / FETCHCONTENT_SOURCE_DIR_SIGNALSMITH-STRETCH /
+# FETCHCONTENT_SOURCE_DIR_SIGNALSMITH-LINEAR, CLAP_SDK_ROOT and
 # VST3_SDK_ROOT pointing at local checkouts, and CLAP_WRAPPER_DOWNLOAD_DEPENDENCIES=OFF.
 
 include_guard(GLOBAL)
@@ -59,6 +62,16 @@ FetchContent_Declare(clap-wrapper
     GIT_TAG v0.18.0
     GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(clap-wrapper)
+
+# --- Signalsmith Stretch + Signalsmith Linear (MIT, header-only): notes between zones ---
+FetchContent_Declare(signalsmith-linear
+    GIT_REPOSITORY https://github.com/Signalsmith-Audio/linear.git
+    GIT_TAG 0.6.6
+    GIT_SHALLOW TRUE)
+FetchContent_Declare(signalsmith-stretch
+    GIT_REPOSITORY https://github.com/Signalsmith-Audio/signalsmith-stretch.git
+    GIT_TAG 88061fd4eda56a2353c5d65c74aa3f4ccf76f9da)
+FetchContent_MakeAvailable(signalsmith-linear signalsmith-stretch)
 
 # --- samplecloud-cpp (+ nlohmann/json) ---
 FetchContent_Declare(samplecloud

@@ -285,4 +285,34 @@ bool DecodeImage(const std::string& utf8Path, int& width, int& height, std::vect
     return ok;
 }
 
+bool MoveToTrash(void* nativeParent, const std::vector<std::string>& utf8Paths, int& moved, std::string& error)
+{
+    moved = 0;
+    for (const std::string& p : utf8Paths)
+    {
+        // one at a time: the count and the reason are then for that file
+        std::wstring from = Utf8ToWide(p);
+        from.push_back(L'\0'); // a list, ended by two
+        from.push_back(L'\0');
+        SHFILEOPSTRUCTW op{};
+        op.hwnd = static_cast<HWND>(nativeParent);
+        op.wFunc = FO_DELETE;
+        op.pFrom = from.c_str();
+        // FOF_ALLOWUNDO: to the Recycle Bin. Where there is none (a network drive) Windows would delete
+        // the file for good: FOF_WANTNUKEWARNING asks first, and a No leaves it.
+        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT;
+        const int r = SHFileOperationW(&op);
+        if (r != 0 || op.fAnyOperationsAborted)
+        {
+            error = op.fAnyOperationsAborted ? "Stopped at " + fs::path(Utf8ToWide(p)).filename().u8string()
+                                             : "Could not move " + fs::path(Utf8ToWide(p)).filename().u8string() + " to the Recycle Bin";
+            return false;
+        }
+        ++moved;
+    }
+    return true;
+}
+
+const char* TrashName() { return "Recycle Bin"; }
+
 } // namespace scp::platform

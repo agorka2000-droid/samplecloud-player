@@ -79,6 +79,17 @@ for everyone who wants to connect their own.
   it starts and ends, its loop (from the .sfz or the file) and crossfade, and a line for each note
   playing it. With Follow playing on, a note you play selects its zone; when one note sounds
   several zones (layers), they are listed to pick from, and the zones sounding light up on the map.
+- **Notes between zones that keep their timbre:** sfizz plays a zone on the keys around the one it
+  was recorded on by resampling it, so the formants move with the pitch and far keys sound small
+  or thick. The player renders those notes once in the background with Signalsmith Stretch (the
+  pitch moves the whole interval, the formants only a share of it, 0.4 by default; same length, so
+  offsets and loops hold) and plays them instead. The .sfz and its folder stay as they are: the
+  notes are kept in a cache folder next to the library (at most 4 GB, the oldest go first). On the
+  Mapping page, switch it off to compare by ear, set how far the formants follow, and press Apply
+  all changes to write the notes as WAV files next to their samples and give each a zone of its
+  own in the .sfz; then the samples in the instrument's folder that nothing plays any more are
+  listed, to move to the Recycle Bin / Trash if you want (never deleted outright). Only zones in
+  the main file are rendered, not ones in an `#include`. Saved with the project.
 - **New instruments from samples:** drop WAV, AIFF, FLAC or OGG files (or a folder of them) on the
   window, or use New from samples. No samples of your own? Pick some of sample.cloud's free
   one-shots (or sounds you generated) instead. Notes come from the names (C4, F#2, Bb3; C3 = 60 can
@@ -187,6 +198,10 @@ round-trips. `SCP_EDITOR_TAB=cloud` opens the editor on the sample.cloud tab (`s
 and others open other pages), `SCP_EDITOR_AUDIO=1` opens the standalone app's audio and MIDI
 settings with the editor, and `SCP_EDITOR_PLAY=60,64` holds those keys down once the instrument
 has loaded (the Mapping page's sample panel with notes playing). `ctest` runs it as `scp_render`.
+`SCP_RENDER_CACHE=<folder>` puts the rendered notes between zones there instead of the user's cache
+(the tests do), and `SCP_EDITOR_APPLY_NOTES=1` presses Apply all changes once they play.
+`scp_notes_test` (`ctest`: `scp_notes`) renders notes of a test tone and checks their pitch and
+length, and that the text with them put in gives every key one zone.
 `--gui` opens a window on Windows and on Linux (X11: an X display is needed, e.g.
 `xvfb-run -a scp_test_host ... --gui 4 --screenshot gui.bmp`, which also checks that the editor
 drew something); on macOS the test checks that the editor (cocoa) is built in.

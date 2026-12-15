@@ -85,9 +85,14 @@ public:
         sfz::Sfizz::PlayingVoice voice;
         uint64_t started = 0; ///< frame it started on, counted from the start: with the region and
                               ///< the note it tells one voice from another across blocks
+        int renderedKey = -1; ///< it plays a note rendered for this key (notes between zones)
     };
-    /// The voices sounding now (none while an instrument loads).
+    /// The voices sounding now (none while an instrument loads). regionId is that of the program as
+    /// the editor sees it (Info::program), also while the synth plays rendered notes.
     void PlayingVoices(std::vector<ShownVoice>& out) const;
+
+    /// Notes between zones (saved with the project); a change loads the instrument again.
+    void SetNoteSettings(const NoteSettings& s);
 
     /// Running as the standalone app (clap-wrapper's), not inside a host.
     bool IsStandalone() const { return m_standalone != nullptr; }
@@ -190,6 +195,7 @@ private:
     mutable std::mutex m_voicesMutex;
     std::array<ShownVoice, kShownVoices> m_voicesShown{};
     int m_voicesShownCount = 0;
+    uint32_t m_voicesSerial = 0; ///< SfzEngine::SynthSerial() of the synth they came from
     bool m_freewheeling = false;     ///< audio thread
     // mono mode (audio thread): the keys held, oldest first, with their velocities; the one sounding
     struct HeldKey

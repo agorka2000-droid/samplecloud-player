@@ -28,6 +28,14 @@ bool OpenFolder(const std::string& utf8Path);
 /// False if it is not there or nothing could be started.
 bool OpenInTextEditor(const std::string& utf8Path);
 
+/// Moves files to the Recycle Bin (Windows) or the Trash (macOS, Linux: the freedesktop.org trash),
+/// never deleting them outright; modal to nativeParent where the OS asks something. Stops at the
+/// first that can't be moved; false, with a reason, then. moved: how many were.
+bool MoveToTrash(void* nativeParent, const std::vector<std::string>& utf8Paths, int& moved, std::string& error);
+
+/// "Recycle Bin" or "Trash".
+const char* TrashName();
+
 /// UI font files to try, in order: {regular, semibold}. Missing files fall back to ImGui's default font.
 std::vector<std::filesystem::path> UIFontFiles();
 

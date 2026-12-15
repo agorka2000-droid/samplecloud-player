@@ -33,6 +33,8 @@ binary releases must carry their license texts.
 | [VST 3 SDK](https://github.com/steinbergmedia/vst3sdk) 3.8 | fetched by clap-wrapper | MIT |
 | [Dear ImGui](https://github.com/ocornut/imgui) | fetched by CMake | MIT |
 | [stb_image](https://github.com/nothings/stb) (Linux only) | fetched by CMake | public domain or MIT |
+| [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) | fetched by CMake | MIT |
+| [Signalsmith Linear](https://github.com/Signalsmith-Audio/linear) 0.6.6 | fetched by CMake | MIT |
 | [samplecloud-cpp](https://github.com/agorka2000-droid/samplecloud-cpp) | fetched by CMake | MIT |
 | [JSON for Modern C++](https://github.com/nlohmann/json) 3.11.3 | fetched by samplecloud-cpp | MIT |
 | [libcurl](https://curl.se/libcurl/) (Linux only, system library) | linked by samplecloud-cpp | curl (MIT-style) |

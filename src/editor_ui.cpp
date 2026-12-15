@@ -198,6 +198,8 @@ EditorUi::EditorUi(PlayerPlugin& plugin, void* nativeWindow) : m_plugin(plugin),
         }
     }
     if (const char* theme = std::getenv("SCP_EDITOR_THEME")) UseTheme(theme);
+    // "Apply all changes" pressed once the rendered notes play (screenshots of the list of unused samples)
+    m_devApplyNotes = std::getenv("SCP_EDITOR_APPLY_NOTES") != nullptr;
     // the standalone's audio and MIDI settings, opened with the first frame
     m_devShowAudio = std::getenv("SCP_EDITOR_AUDIO") != nullptr;
     // keys played and held once the instrument has loaded, "60" or "60,64,67" (MIDI numbers)
@@ -836,6 +838,7 @@ void EditorUi::Frame()
         }
     }
     DrawAbout();
+    DrawUnusedSamples();
     DrawParamMenu();
     ImGui::End();
 
@@ -2134,7 +2137,7 @@ std::string EditorUi::PlayingSamplesText()
         std::string name = prog->regions[size_t(idx)].sample;
         if (const size_t slash = name.find_last_of("/\\"); slash != std::string::npos) name.erase(0, slash + 1);
         if (name.empty()) continue;
-        name += " (" + NoteName(std::clamp(v.voice.note, 0, 127)) + ")";
+        name += " (" + NoteName(std::clamp(v.voice.note, 0, 127)) + (v.renderedKey >= 0 ? ", rendered" : "") + ")";
         if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(std::move(name));
     }
     if (names.empty()) return {};
@@ -3913,6 +3916,12 @@ void EditorUi::DrawAbout()
         ImGui::TextUnformatted("The interface is set in IBM Plex Sans Condensed, (c) IBM Corp., under the SIL Open Font License 1.1:");
         ImGui::Spacing();
         ImGui::TextUnformatted(kFontLicense);
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Notes between zones are rendered with Signalsmith Stretch and Signalsmith Linear, under the MIT license:");
+        ImGui::Spacing();
+        ImGui::TextUnformatted(kStretchLicense);
+        ImGui::Spacing();
+        ImGui::TextUnformatted(kLinearLicense);
         ImGui::PopFont();
         ImGui::EndChild();
         if (Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
@@ -4169,8 +4178,14 @@ void EditorUi::DrawMapping()
             ImGui::SameLine();
             ImGui::TextColored(ColV(Th().error), "%s", m_mapStatus.c_str());
         }
+        else if (!m_mapNote.empty() && info.path == m_applyPath)
+        {
+            ImGui::SameLine();
+            ImGui::TextColored(ColV(Th().ok), "%s", m_mapNote.c_str());
+        }
     }
     ImGui::PopFont();
+    DrawNotesBar(info);
 
     // --- the view (map or list), then which layer to look at: round robin, random, articulation, release ---
     const LayerAxes& axes = m_mapAxes;
@@ -5826,6 +5841,7 @@ bool EditorUi::EditSfz(const SfzEngine::Info& info, const std::vector<TextEdit>&
         return false;
     }
     m_mapStatus.clear();
+    m_mapNote.clear();
     if (m_mapUndoPath != info.path) m_mapUndo.clear();
     m_mapUndoPath = info.path;
     m_mapUndo.push_back({file, std::move(before), std::move(after), what});
@@ -7257,6 +7273,354 @@ void EditorUi::DrawSound(const SfzEngine::Info& info)
         ImGui::TextWrapped("%s: change them in the text editor (the Zone tab lists their opcodes).", others.c_str());
         if (SmallButton("Open in text editor")) m_openInEditor = b.file;
     }
+}
+
+// ---- notes between zones ---------------------------------------------------------------------
+
+namespace
+{
+std::string U8Of(const std::filesystem::path& p)
+{
+    const auto u = p.u8string();
+    return std::string(u.begin(), u.end());
+}
+
+/// A path to compare with another: normal, and on Windows in one case.
+std::string PathKey(const std::filesystem::path& p)
+{
+    const auto u = p.lexically_normal().generic_u8string();
+    std::string s(u.begin(), u.end());
+#ifdef _WIN32
+    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+#endif
+    return s;
+}
+
+std::string LowerAscii(std::string s)
+{
+    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+bool IsAudioFile(const std::filesystem::path& p)
+{
+    const std::string ext = LowerAscii(U8Of(p.extension()));
+    return ext == ".wav" || ext == ".flac" || ext == ".ogg" || ext == ".aif" || ext == ".aiff" || ext == ".mp3" || ext == ".wv";
+}
+
+std::string SizeText(int64_t bytes)
+{
+    char t[32];
+    if (bytes >= (int64_t(1) << 20))
+        std::snprintf(t, sizeof t, "%.1f MB", double(bytes) / double(1 << 20));
+    else
+        std::snprintf(t, sizeof t, "%d KB", int((bytes + 1023) / 1024));
+    return t;
+}
+} // namespace
+
+void EditorUi::DrawNotesBar(const SfzEngine::Info& info)
+{
+    if (info.status != SfzEngine::Status::Ready || info.path.empty()) return;
+    // "Apply" wrote the .sfz: once it has loaded again, the samples nothing plays any more
+    if (m_applyReloading && info.path == m_applyPath && info.program != m_applyProgram && !m_plugin.Engine().Busy())
+    {
+        m_applyReloading = false;
+        m_applyProgram = nullptr;
+        FindUnusedSamples(info);
+    }
+
+    const NoteSettings ns = m_plugin.Engine().GetNoteSettings();
+    ImGui::PushFont(m_fontSmall);
+    bool on = ns.on;
+    if (ImGui::Checkbox("Render notes between zones", &on))
+    {
+        NoteSettings s = ns;
+        s.on = on;
+        m_plugin.SetNoteSettings(s);
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+        ImGui::SetTooltip("sfizz plays a zone on the keys around the one it was recorded on by speeding it up or slowing it down,\n"
+                          "so its formants move with the pitch: far keys sound small or thick.\n"
+                          "With this on, those notes are rendered in the background with a formant-keeping pitch shift\n"
+                          "(Signalsmith Stretch) and played instead. Switch it off to hear the difference on the keyboard.\n"
+                          "The .sfz and its folder are not changed until you press Apply all changes.");
+    if (ns.on)
+    {
+        ImGui::SameLine(0, 14 * m_scale);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Formants follow");
+        ImGui::SameLine();
+        if (m_noteShare < 0) m_noteShare = ns.formantShare;
+        ImGui::SetNextItemWidth(110 * m_scale);
+        ImGui::SliderFloat("##formantShare", &m_noteShare, 0.0f, 1.0f, "%.2f");
+        const bool editing = ImGui::IsItemActive();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+            ImGui::SetTooltip("How far the formants move with the pitch, as a share of the interval:\n"
+                              "0 keeps them where the recorded note has them, 1 moves them all the way, as plain resampling does.\n"
+                              "0.3 - 0.5 suits pianos. The notes are rendered again when you let go.");
+        if (ImGui::IsItemDeactivatedAfterEdit())
+        {
+            NoteSettings s = ns;
+            s.formantShare = std::clamp(std::round(m_noteShare * 100.0f) / 100.0f, 0.0f, 1.0f);
+            m_plugin.SetNoteSettings(s);
+        }
+        if (!editing && !ImGui::IsItemDeactivated()) m_noteShare = -1;
+
+        // how far it is
+        ImGui::SameLine(0, 14 * m_scale);
+        const NotePlan* plan = info.notes.get();
+        const int total = plan ? int(plan->jobs.size()) : 0;
+        const int done = plan ? plan->done.load(std::memory_order_acquire) : 0;
+        const int failed = plan ? plan->failed.load(std::memory_order_acquire) : 0;
+        std::string line;
+        uint32_t color = Th().textDim;
+        if (!plan)
+            line = "No zone here plays on keys other than its own.";
+        else if (done + failed < total)
+            line = "Rendering notes: " + std::to_string(done + failed) + " of " + std::to_string(total) + "...";
+        else if (!info.notesError.empty())
+        {
+            line = info.notesError;
+            color = Th().error;
+        }
+        else if (!info.notesPlaying)
+            line = "Loading the rendered notes...";
+        else
+        {
+            line = std::to_string(done) + (done == 1 ? " note rendered, playing" : " notes rendered, playing");
+            if (failed) line += "; " + std::to_string(failed) + " could not be";
+            color = Th().ok;
+        }
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(ColV(color), "%s", line.c_str());
+        if (failed && ImGui::IsItemHovered())
+        {
+            std::lock_guard<std::mutex> lk(const_cast<NotePlan*>(plan)->errorMutex);
+            ImGui::SetTooltip("%s", plan->firstError.c_str());
+        }
+
+        const bool ready = plan && info.notesPlaying && done > 0 && done + failed == total && !m_plugin.Engine().NotesBusy() && !m_applyReloading;
+        ImGui::SameLine(0, 14 * m_scale);
+        ImGui::BeginDisabled(!ready);
+        if (AccentButton("Apply all changes") || (ready && m_devApplyNotes))
+        {
+            m_devApplyNotes = false;
+            ApplyNotes(info);
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Writes the rendered notes as WAV files next to their samples and gives each one a zone of its own in the .sfz\n"
+                              "(Undo takes the .sfz back). Then lists the samples in the instrument's folder that nothing plays any more,\n"
+                              "to move to the %s if you want.",
+                              platform::TrashName());
+    }
+    ImGui::PopFont();
+}
+
+void EditorUi::ApplyNotes(const SfzEngine::Info& info)
+{
+    namespace fs = std::filesystem;
+    const NotePlan* plan = info.notes.get();
+    const ProgramMap* prog = info.program.get();
+    if (!plan || !prog) return;
+    m_mapStatus.clear();
+    m_mapNote.clear();
+    std::string content;
+    if (!ReadWholeFile(info.path, content) || content != plan->content)
+    {
+        m_mapStatus = "The .sfz has changed since it was loaded; load it again first.";
+        return;
+    }
+    // the files the program plays: a rendered note never takes one's name
+    const fs::path folder = FsPath(info.path).parent_path();
+    std::set<std::string> used;
+    for (const auto& r : prog->regions)
+        if (!r.generator && !r.sample.empty())
+        {
+            const fs::path rel = FsPath(r.sample);
+            used.insert(PathKey(rel.is_absolute() ? rel : folder / rel));
+        }
+
+    std::vector<NoteJob> jobs;
+    std::vector<std::string> values;
+    std::map<std::string, std::string> written; // destination -> the cache file it holds
+    std::vector<fs::path> created;              // files that were not there before
+    auto undoFiles = [&] {
+        std::error_code ec;
+        for (const auto& f : created) fs::remove(f, ec);
+    };
+    for (size_t i = 0; i < plan->jobs.size(); ++i)
+    {
+        if (plan->state[i].load(std::memory_order_acquire) != 1) continue;
+        const NoteJob& job = plan->jobs[i];
+        const fs::path dir = FsPath(job.source).parent_path();
+        const std::string base = AppliedNoteName(job);
+        std::string name = base;
+        fs::path dest;
+        for (int n = 2;; ++n)
+        {
+            dest = dir / FsPath(name);
+            const std::string key = PathKey(dest);
+            const auto w = written.find(key);
+            if (w != written.end() ? w->second == job.cacheFile : !used.count(key)) break;
+            const size_t dot = base.rfind('.');
+            name = base.substr(0, dot) + "_" + std::to_string(n) + base.substr(dot);
+        }
+        const std::string key = PathKey(dest);
+        if (!written.count(key))
+        {
+            std::error_code ec;
+            const bool existed = fs::exists(dest, ec);
+            fs::copy_file(FsPath(job.cacheFile), dest, fs::copy_options::overwrite_existing, ec);
+            if (ec)
+            {
+                undoFiles();
+                m_mapStatus = "Could not write " + name + ": is the folder read-only?";
+                return;
+            }
+            if (!existed) created.push_back(dest);
+            written[key] = job.cacheFile;
+        }
+        jobs.push_back(job);
+        values.push_back(AppliedNoteValue(*prog, job, name));
+    }
+    std::vector<TextEdit> edits;
+    std::string error;
+    if (jobs.empty() || !NoteZoneEdits(*prog, info.path, content, jobs, values, false, edits, error))
+    {
+        undoFiles();
+        m_mapStatus = jobs.empty() ? "No note to apply." : error;
+        return;
+    }
+    if (!EditSfz(info, edits, "Apply the rendered notes"))
+    {
+        undoFiles();
+        if (m_mapStatus.empty()) m_mapStatus = "Could not change the .sfz.";
+        return;
+    }
+    m_applyReloading = true;
+    m_applyPath = info.path;
+    m_applyProgram = info.program;
+    m_applyWritten = int(written.size());
+    m_mapNote = "Applied: " + std::to_string(m_applyWritten) + (m_applyWritten == 1 ? " note written" : " notes written") + ", the .sfz changed.";
+}
+
+void EditorUi::FindUnusedSamples(const SfzEngine::Info& info)
+{
+    namespace fs = std::filesystem;
+    const ProgramMap* prog = info.program.get();
+    if (!prog) return;
+    const fs::path folder = FsPath(info.path).parent_path();
+    std::set<std::string> used;
+    for (const auto& r : prog->regions)
+        if (!r.generator && !r.sample.empty())
+        {
+            const fs::path rel = FsPath(r.sample);
+            used.insert(PathKey(rel.is_absolute() ? rel : folder / rel));
+        }
+    // only inside the instrument's folder; another .sfz there may play a file too: a file whose name
+    // any .sfz in the folder mentions is kept
+    std::vector<std::string> sfzTexts;
+    std::vector<fs::path> audio;
+    std::error_code ec;
+    int seen = 0;
+    for (fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
+    {
+        if (++seen > 20000) break; // not an instrument's folder
+        if (it.depth() > 4) it.disable_recursion_pending();
+        if (!it->is_regular_file(ec)) continue;
+        const fs::path& p = it->path();
+        if (LowerAscii(U8Of(p.extension())) == ".sfz")
+        {
+            std::string t;
+            if (ReadWholeFile(U8Of(p), t)) sfzTexts.push_back(LowerAscii(std::move(t)));
+        }
+        else if (IsAudioFile(p))
+            audio.push_back(p);
+    }
+    m_unused.clear();
+    for (const auto& p : audio)
+    {
+        if (used.count(PathKey(p))) continue;
+        const std::string name = LowerAscii(U8Of(p.filename()));
+        if (std::any_of(sfzTexts.begin(), sfzTexts.end(), [&](const std::string& t) { return t.find(name) != std::string::npos; })) continue;
+        UnusedFile f;
+        f.path = U8Of(p);
+        const auto rel = p.lexically_relative(folder).generic_u8string();
+        f.shown.assign(rel.begin(), rel.end());
+        f.bytes = int64_t(fs::file_size(p, ec));
+        if (ec) f.bytes = 0;
+        m_unused.push_back(std::move(f));
+    }
+    std::sort(m_unused.begin(), m_unused.end(), [](const UnusedFile& a, const UnusedFile& b) { return a.shown < b.shown; });
+    m_unusedFolder = U8Of(folder);
+    m_unusedSfz = FileNameOf(info.path);
+    if (m_unused.empty())
+        m_mapNote += " No sample in the folder is left unused.";
+    else
+        m_openUnused = true;
+}
+
+void EditorUi::DrawUnusedSamples()
+{
+    static const char* kTitle = "Unused samples";
+    if (m_openUnused)
+    {
+        ImGui::OpenPopup(kTitle);
+        m_openUnused = false;
+    }
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(vp->WorkSize.x * 0.9f, 720 * m_scale), std::min(vp->WorkSize.y * 0.8f, 520 * m_scale)), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopupModal(kTitle, nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
+    int checked = 0;
+    int64_t bytes = 0;
+    for (const auto& f : m_unused)
+        if (f.trash)
+        {
+            ++checked;
+            bytes += f.bytes;
+        }
+    ImGui::TextWrapped("%d %s in %s %s not played by %s, and no other .sfz in the folder names %s. "
+                       "Move the checked ones to the %s? You can take them back from there.",
+                       int(m_unused.size()), m_unused.size() == 1 ? "file" : "files", m_unusedFolder.c_str(), m_unused.size() == 1 ? "is" : "are",
+                       m_unusedSfz.c_str(), m_unused.size() == 1 ? "it" : "them", platform::TrashName());
+    const float footer = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
+    ImGui::BeginChild("##unused", ImVec2(0, -footer), ImGuiChildFlags_Borders);
+    for (size_t i = 0; i < m_unused.size(); ++i)
+    {
+        ImGui::PushID(int(i));
+        ImGui::Checkbox(m_unused[i].shown.c_str(), &m_unused[i].trash);
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", SizeText(m_unused[i].bytes).c_str());
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+    const std::string move = "Move " + std::to_string(checked) + (checked == 1 ? " file" : " files") + " (" + SizeText(bytes) + ") to the " +
+                             platform::TrashName();
+    ImGui::BeginDisabled(checked == 0);
+    if (AccentButton(move.c_str()))
+    {
+        std::vector<std::string> paths;
+        for (const auto& f : m_unused)
+            if (f.trash) paths.push_back(f.path);
+        int moved = 0;
+        std::string error;
+        const bool ok = platform::MoveToTrash(m_nativeWindow, paths, moved, error);
+        m_mapNote += " " + std::to_string(moved) + (moved == 1 ? " unused file" : " unused files") + " moved to the " + platform::TrashName() + ".";
+        if (!ok) m_mapStatus = error;
+        m_unused.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (Button("Keep them") || ImGui::IsKeyPressed(ImGuiKey_Escape))
+    {
+        m_unused.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
 }
 
 } // namespace scp

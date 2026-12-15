@@ -13,7 +13,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
 #include <cstring>
+#include <thread>
 
 namespace scp
 {
@@ -341,6 +343,14 @@ clap_process_status PlayerPlugin::Process(const clap_process* pr)
     // Offline bounce: wait for a pending load rather than render silence.
     const bool offline = m_offline.load(std::memory_order_relaxed);
     if (offline && m_engine.Busy()) m_engine.WaitIdle();
+    // and for the notes between zones, so that a bounce has them from the start
+    while (offline && m_engine.NotesBusy())
+    {
+        if (m_engine.Busy())
+            m_engine.WaitIdle();
+        else
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
 
     std::unique_lock<std::mutex> lk(m_engine.RenderMutex(), std::try_to_lock);
     const uint32_t nEvents = pr->in_events ? pr->in_events->size(pr->in_events) : 0;
@@ -393,9 +403,10 @@ clap_process_status PlayerPlugin::Process(const clap_process* pr)
             for (int i = 0; i < n; ++i)
             {
                 const auto& v = m_voicesRt[size_t(i)];
-                m_voicesShown[size_t(i)] = {v, m_renderedFrames - uint64_t(std::max(v.age, 0))};
+                m_voicesShown[size_t(i)] = {v, m_renderedFrames - uint64_t(std::max(v.age, 0)), -1};
             }
             m_voicesShownCount = n;
+            m_voicesSerial = m_engine.SynthSerial();
         }
     }
     for (int c = 0; c < 2; ++c)
@@ -461,8 +472,33 @@ void PlayerPlugin::TakePeaks(float& left, float& right)
 
 void PlayerPlugin::PlayingVoices(std::vector<ShownVoice>& out) const
 {
+    uint32_t serial = 0;
+    const auto origins = m_engine.NoteOrigins(serial);
     std::lock_guard<std::mutex> lk(m_voicesMutex);
-    out.assign(m_voicesShown.begin(), m_voicesShown.begin() + m_voicesShownCount);
+    out.clear();
+    if (!origins)
+    {
+        out.assign(m_voicesShown.begin(), m_voicesShown.begin() + m_voicesShownCount);
+        return;
+    }
+    if (serial != m_voicesSerial) return; // voices of a synth loaded before: gone with the next block
+    // the synth plays the instrument with rendered notes: its regions by those of the file
+    for (int i = 0; i < m_voicesShownCount; ++i)
+    {
+        ShownVoice v = m_voicesShown[size_t(i)];
+        const int id = v.voice.regionId;
+        if (id < 0 || size_t(id) >= origins->size() || (*origins)[size_t(id)].id < 0) continue;
+        v.voice.regionId = (*origins)[size_t(id)].id;
+        v.renderedKey = (*origins)[size_t(id)].key;
+        out.push_back(v);
+    }
+}
+
+void PlayerPlugin::SetNoteSettings(const NoteSettings& s)
+{
+    if (s == m_engine.GetNoteSettings()) return;
+    m_engine.SetNoteSettings(s);
+    MarkDirty();
 }
 
 void PlayerPlugin::PlayNoteFromUi(int key, float velocity)
@@ -966,6 +1002,9 @@ bool PlayerPlugin::StateSave(const clap_ostream* stream)
     s.sfzPath = m_engine.RequestedPath();
     s.assetId = m_assetId;
     for (uint32_t i = 0; i < kParamCount; ++i) s.params.emplace_back(Param(i).key, ParamValue(i));
+    const NoteSettings notes = m_engine.GetNoteSettings();
+    s.params.emplace_back("notes_between_zones", notes.on ? 1.0 : 0.0);
+    s.params.emplace_back("notes_formant_share", double(notes.formantShare));
     for (size_t cc = 0; cc < m_ccParam.size(); ++cc)
         if (const int id = m_ccParam[cc].load(std::memory_order_acquire); id >= 0 && id < int(kParamCount))
         {
@@ -1000,8 +1039,17 @@ bool PlayerPlugin::StateLoad(const clap_istream* stream)
     if (!ParseState(text, s)) return false;
     // Parameters the state does not mention (older versions) go back to their defaults.
     for (uint32_t i = 0; i < kParamCount; ++i) m_params[i].store(Param(i).def, std::memory_order_relaxed);
+    NoteSettings notes; // a state from before them: on, as new instances have them
     for (const auto& [key, value] : s.params)
-        if (const ParamSpec* p = FindParam(key)) m_params[p->id].store(ClampParam(p->id, value), std::memory_order_relaxed);
+    {
+        if (key == "notes_between_zones")
+            notes.on = value != 0.0;
+        else if (key == "notes_formant_share")
+            notes.formantShare = float(std::clamp(value, 0.0, 1.0));
+        else if (const ParamSpec* p = FindParam(key))
+            m_params[p->id].store(ClampParam(p->id, value), std::memory_order_relaxed);
+    }
+    m_engine.SetNoteSettings(notes); // before the load below, which then renders with them
     // the project's MIDI learn replaces this instance's
     for (auto& p : m_ccParam) p.store(-1, std::memory_order_relaxed);
     for (const auto& [cc, value] : s.midiCc)
